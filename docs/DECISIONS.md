@@ -170,3 +170,5 @@ Target schema in docs/DATABASE.md; tables are created per module, in ROADMAP ord
 ## 2026-12-19: Repository
 - Code lives at https://github.com/VertexMediaHouse/Raas (owner's choice).
 - `.env.example` is not committed (owner's choice). It is gitignored with every other `.env.*` file and was removed from the first commit. The README lists the variable names instead; ask a maintainer for values.
+- Web deploy: Cloudflare Workers static assets (Workers Builds, root directory `/client`, build `pnpm run build`, deploy `npx wrangler deploy`). `client/wrangler.jsonc` points `assets.directory` at `web/dist`. A config file is needed because Wrangler's auto-detection refuses to run at a pnpm workspace root. No SPA fallback: routes are hash routes, and `/api/*` must 404 rather than return `index.html`. Docs: https://developers.cloudflare.com/workers/static-assets/
+- The deployed web app has no backend yet: it calls relative `/api`, which only the Vite dev proxy serves. Hosting the Django API and routing `/api` to it is still open.
