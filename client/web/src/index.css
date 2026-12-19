@@ -1,0 +1,52 @@
+@import 'tailwindcss';
+
+/* Values come from @raas/tokens (set on :root in main.tsx). */
+@theme inline {
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-ink-faint: var(--ink-faint);
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-line: var(--line);
+  --color-coral: var(--coral);
+  --color-coral-soft: var(--coral-soft);
+  --color-indigo: var(--indigo);
+  --color-indigo-soft: var(--indigo-soft);
+  --color-marigold: var(--marigold);
+  --color-marigold-soft: var(--marigold-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --font-sans: var(--font);
+}
+
+html, body, #root { height: 100%; }
+body { @apply bg-paper text-ink font-sans antialiased; font-size: 14px; }
+.num { font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+
+.panel {
+  @apply rounded-[14px] border border-line bg-surface;
+  box-shadow: 0 1px 2px rgb(20 20 20 / 0.03);
+}
+
+.chat-canvas {
+  background-color: var(--paper);
+  background-image: radial-gradient(rgb(20 20 20 / 0.06) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.rise { animation: rise 400ms cubic-bezier(.2,.7,.2,1) both; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* Pages generated from docs/designs (scripts/design2tsx.py): the mock-ups' own base rules. */
+.dz svg { display: inline; vertical-align: baseline; }
+.dz a { color: #C2361D; }
+.dz a:hover { color: #9E2A15; }
+.dz .t { width: 100%; border-collapse: separate; border-spacing: 0; overflow: clip; font-size: 13.5px; }
+.dz .t th, .dz .t td { padding: 13px 16px; border-bottom: 1px solid #EEEBE6; text-align: left; vertical-align: middle; }
+.dz .t thead th { font-weight: 500; color: #6E6963; font-size: 12px; letter-spacing: .02em; background: #FAF9F7; }
+.dz .t tbody tr:last-child td, .dz .t tbody tr:last-child th { border-bottom: 0; }
+.dz .t tfoot td { border-top: 1px solid #E2DED7; border-bottom: 0; background: #FAF9F7; }

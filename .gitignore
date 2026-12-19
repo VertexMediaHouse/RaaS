@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.expo/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+.env.*
+.env.example
+.pgdata/
+.claude/settings.local.json
+coverage/
+*.log
+.playwright-cli/
+supabase/.temp/

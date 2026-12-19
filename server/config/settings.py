@@ -1,0 +1,117 @@
+import os
+from pathlib import Path
+from urllib.parse import parse_qsl, urlparse
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Load the repo-root .env (KEY=VALUE lines). Real env vars win.
+_env_file = BASE_DIR.parent / ".env"
+if _env_file.exists():
+    for line in _env_file.read_text().splitlines():
+        if line.strip() and not line.lstrip().startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip())
+
+
+def env(key, default=None):
+    return os.environ.get(key, default)
+
+
+DEBUG = env("DEBUG") == "1"
+SECRET_KEY = env("DJANGO_SECRET_KEY") or ("dev-only-insecure-key" if DEBUG else None)
+if not SECRET_KEY:
+    raise RuntimeError("DJANGO_SECRET_KEY is required when DEBUG is off")
+ALLOWED_HOSTS = env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
+
+# Dev-only login shortcut (/api/dev/token). Never on without DEBUG.
+DEV_AUTH = DEBUG and env("DEV_AUTH") == "1"
+
+INSTALLED_APPS = [
+    "django.contrib.contenttypes",
+    "django.contrib.auth",
+    "django.contrib.postgres",
+    "rest_framework",
+    "core",
+    "modules.crm",
+    "modules.marketing",
+    "modules.tasks",
+    "modules.support",
+    "modules.accounting",
+    "modules.inventory",
+    "modules.hrms",
+    "modules.events",
+    "modules.marketplace",
+    "modules.assistant",
+    "modules.platform",
+    "modules.booking",
+    "modules.sales",
+    "modules.subscriptions",
+    "modules.service",
+    "modules.sites",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "django.middleware.common.CommonMiddleware",
+]
+
+ROOT_URLCONF = "config.urls"
+WSGI_APPLICATION = "config.wsgi.application"
+
+
+def db_from_url(url):
+    u = urlparse(url)
+    return {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": u.path.lstrip("/"),
+        "USER": u.username,
+        "PASSWORD": u.password,
+        "HOST": u.hostname,
+        "PORT": u.port or 5432,
+        "OPTIONS": dict(parse_qsl(u.query)),  # e.g. ?sslmode=require for Supabase
+        # Tenant context is SET LOCAL per transaction, so every request is one transaction.
+        "ATOMIC_REQUESTS": True,
+    }
+
+
+# The app connects as raas_app (no BYPASSRLS, not table owner).
+# Migrations run as the owner: RAAS_DB_ROLE=owner python manage.py migrate
+_owner = env("RAAS_DB_ROLE") == "owner"
+DATABASES = {
+    "default": db_from_url(
+        env("DATABASE_URL_OWNER", "postgres://raas_owner:raas_owner@localhost:5433/raas")
+        if _owner
+        else env("DATABASE_URL", "postgres://raas_app:raas_app@localhost:5433/raas")
+    )
+}
+
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+USE_TZ = True
+TIME_ZONE = "Asia/Kolkata"
+
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": ["core.auth.SupabaseJWTAuthentication"],
+    "DEFAULT_PERMISSION_CLASSES": ["core.auth.HasTenant"],
+    "UNAUTHENTICATED_USER": None,
+    "EXCEPTION_HANDLER": "core.api.handle_exception",
+    # Public endpoints are rate limited by IP. Set to the number of reverse proxies in front of Django; 0 ignores
+    # X-Forwarded-For, which a client could fake.
+    "NUM_PROXIES": int(env("NUM_PROXIES", "0")),
+}
+
+# Integration secrets (core/secrets.py). Required when DEBUG is off.
+RAAS_ENCRYPTION_KEY = env("RAAS_ENCRYPTION_KEY", "")
+
+# Google Platform (Business Profile Manager + Google Ads API)
+GOOGLE_CLIENT_ID = env("GOOGLE_CLIENT_ID", "")
+GOOGLE_CLIENT_SECRET = env("GOOGLE_CLIENT_SECRET", "")
+GOOGLE_OAUTH_REDIRECT_URI = env("GOOGLE_OAUTH_REDIRECT_URI", "http://localhost:8000/api/marketing/google/oauth/callback")
+GOOGLE_ADS_DEVELOPER_TOKEN = env("GOOGLE_ADS_DEVELOPER_TOKEN", "")
+GOOGLE_ADS_LOGIN_CUSTOMER_ID = env("GOOGLE_ADS_LOGIN_CUSTOMER_ID", "")
+GOOGLE_FRONTEND_RETURN_URL = env("GOOGLE_FRONTEND_RETURN_URL", "http://localhost:5173/#/google")
+
+# Supabase Auth. Production: set SUPABASE_JWKS_URL (asymmetric keys).
+# Local dev/tests: HS256 with SUPABASE_JWT_SECRET. See docs/DECISIONS.md (to verify).
+SUPABASE_JWKS_URL = env("SUPABASE_JWKS_URL", "")
+SUPABASE_JWT_SECRET = env("SUPABASE_JWT_SECRET", "dev-jwt-secret-change-me-32-bytes!!" if DEBUG else "")
+SUPABASE_JWT_AUDIENCE = env("SUPABASE_JWT_AUDIENCE", "authenticated")

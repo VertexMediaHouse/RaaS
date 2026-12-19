@@ -1,0 +1,12 @@
+{
+  "name": "raas-server-tools",
+  "private": true,
+  "packageManager": "pnpm@11.10.0",
+  "description": "Node tooling for the server: local Postgres only. The server itself is Django (see requirements.txt).",
+  "scripts": {
+    "db": "node scripts/db.mjs"
+  },
+  "devDependencies": {
+    "embedded-postgres": "17.12.0-beta.19"
+  }
+}

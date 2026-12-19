@@ -1,0 +1,33 @@
+{
+  "plansDirectory": "docs/plans",
+  "permissions": {
+    "allow": [
+      "Bash(pnpm test*)",
+      "Bash(pnpm typecheck*)",
+      "Bash(pnpm -r test*)",
+      "Bash(pnpm --filter web test*)",
+      "Bash(pnpm --filter web typecheck*)",
+      "Bash(.venv/Scripts/python -m pytest*)",
+      "Bash(server/.venv/Scripts/python -m pytest*)",
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)"
+    ],
+    "ask": [
+      "Bash(pnpm add*)",
+      "Bash(pnpm install*)",
+      "Bash(*pip install*)",
+      "Bash(*manage.py migrate*)",
+      "Bash(*manage.py makemigrations*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(**/.env)",
+      "Bash(git push*)",
+      "Bash(rm -rf /*)",
+      "Bash(supabase db reset*)",
+      "Bash(supabase db push*)"
+    ]
+  }
+}
