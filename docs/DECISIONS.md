@@ -166,3 +166,7 @@ Target schema in docs/DATABASE.md; tables are created per module, in ROADMAP ord
 - Buttons for outside channels (WhatsApp, Tally, GoDaddy, integrations) say "demo: nothing was sent" or "to verify". They never claim a real send.
 - Meetings (`#/meetings`) is hand-written instead, because a calendar needs real dates: day, week and month views, previous, next and today, a date picker, booking, editing, status and reminder switches. Its meetings are sample data kept in the page.
 - When a screen is wired to the API, it is taken out of `SCREENS` and the wrapper goes with it. The Marketing screens are already wired and do not use `Mock`.
+
+## 2026-12-19: Repository
+- Code lives at https://github.com/VertexMediaHouse/Raas (owner's choice).
+- `.env.example` is not committed (owner's choice). It is gitignored with every other `.env.*` file and was removed from the first commit. The README lists the variable names instead; ask a maintainer for values.

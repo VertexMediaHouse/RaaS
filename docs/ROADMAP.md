@@ -8,7 +8,7 @@ Order follows the product owner: Marketing first. One module at a time, with tes
 - [x] Contacts, timeline events, event bus, results ledger
 - [x] Docs, .env.example, project settings
 - [ ] Expo mobile skeleton (deferred: install it with the first mobile feature)
-- [ ] git init (not done; waiting for the owner's go-ahead)
+- [x] git repo (2026-12-19): github.com/VertexMediaHouse/Raas
 
 ## Phase 0b: full database (done 2026-12-17)
 - [x] Every table in docs/DATABASE.md (128 tables, 14 new module apps), RLS forced on all 118 tenant tables
