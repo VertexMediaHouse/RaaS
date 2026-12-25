@@ -1,39 +1,78 @@
-import { Bell, ChevronDown, ChevronRight, ChevronsUpDown, Search, X } from 'lucide-react';
-import { type FormEvent, Suspense, useEffect, useRef, useState } from 'react';
-import { type Tenant, devLogin } from './api';
-import { NAV, ROUTES } from './routes';
-import { Avatar, ErrorNote, Loading, RaasMark } from './ui';
+import { Bell, ChevronsUpDown, LogOut, Search, X } from 'lucide-react';
+import { type FormEvent, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { type MarketingSummary, type Me, type Tenant, allTenants, logout, restore, switchTenant, useApi } from './api';
+import Auth from './pages/Auth';
+import { isMobileHash } from './pages/m/m';
+import { type Badge, ROUTES, isClinic, navFor } from './routes';
+import { Avatar, ErrorNote, Loading, RaasMark, btn } from './ui';
 
 const readHash = () => {
   const [path, query = ''] = location.hash.replace(/^#\/?/, '').split('?');
   return { page: Object.hasOwn(ROUTES, path) ? path : 'dashboard', q: new URLSearchParams(query).get('q') ?? '' };
 };
 
+const MobileApp = lazy(() => import('./pages/m/MobileApp'));
+
 export default function App() {
+  const [me, setMe] = useState<Me | null>(); // null = signed out
   const [tenant, setTenant] = useState<Tenant>();
   const [error, setError] = useState<string>();
   const [route, setRoute] = useState(readHash);
 
-  useEffect(() => {
-    devLogin().then(setTenant, (e: Error) => setError(e.message));
+  const load = useCallback(async () => {
+    try {
+      const now = await restore();
+      if (!now.me && !now.tenant && !/^#\/(login|signup)/.test(location.hash)) location.replace('#/login');
+      setMe(now.me);
+      setTenant(now.tenant);
+      return Boolean(now.me || now.tenant);
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    }
   }, []);
+  useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const onHash = () => setRoute(readHash());
     addEventListener('hashchange', onHash);
     return () => removeEventListener('hashchange', onHash);
   }, []);
 
-  if (error) return <ErrorNote message={error} />;
-  if (!tenant) return <Loading />;
+  if (error)
+    return (
+      <div className="pt-6">
+        <ErrorNote message={error} />
+        <div className="flex gap-2.5 px-6 lg:px-8">
+          <button type="button" onClick={() => location.reload()} className={btn.dark}>Try again</button>
+          <button type="button" onClick={logout} className={btn.ghost}>Log out</button>
+        </div>
+      </div>
+    );
+  if (!tenant && me === undefined) return <Loading />;
+  if (!tenant) return <Auth me={me ?? null} signup={location.hash === '#/signup'} onSignedIn={load} onOpen={setTenant} />;
+  if (isMobileHash(location.hash)) return <Suspense fallback={<Loading />}><MobileApp /></Suspense>; // the clinic app on the phone
   return <Shell tenant={tenant} page={route.page} q={route.q} />;
 }
 
-function Shell({ tenant, page, q }: { tenant: Tenant; page: string; q: string }) {
-  const [toggled, setToggled] = useState<Record<string, boolean>>({});
+function Shell({ tenant, page: asked, q }: { tenant: Tenant; page: string; q: string }) {
+  const clinic = isClinic(tenant.industry);
+  const page = clinic && asked === 'dashboard' ? 'clinic' : asked; // a clinic's home is the doctor's day
+  const NAV = navFor(tenant.industry);
+  const tenants = allTenants();
+  const mod = NAV.find((g) => g.items.some((i) => i.to === page || i.also?.includes(page))) ?? NAV[0];
+  const ModIcon = mod.icon;
   const [askOpen, setAskOpen] = useState(false);
   const [askPrompt, setAskPrompt] = useState('');
   const [askAnswer, setAskAnswer] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  // ponytail: the whole summary every minute for three counts. A small counts endpoint if this gets slow.
+  // People without marketing.summary.view get a 403 and simply see no counts.
+  const sum = useApi<MarketingSummary>('/marketing/summary', 60_000).data;
+  const w = sum?.waiting_approval;
+  const counts: Record<Badge, number> = {
+    approvals: w ? w.campaigns + w.posts + w.reviews + (w.ads ?? 0) : 0, needs_you: sum?.needs_you ?? 0, reviews: w?.reviews ?? 0,
+  };
+  const count = (b?: Badge) => (b && counts[b] ? String(counts[b]) : '');
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -49,7 +88,7 @@ function Shell({ tenant, page, q }: { tenant: Tenant; page: string; q: string })
   const search = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const v = new FormData(e.currentTarget).get('q');
-    location.hash = `#/contacts?q=${encodeURIComponent(String(v ?? ''))}`;
+    location.hash = `#/${clinic ? 'clinic/patients' : 'contacts'}?q=${encodeURIComponent(String(v ?? ''))}`;
   };
 
   const navLinkClass = (active: boolean) =>
@@ -70,50 +109,28 @@ function Shell({ tenant, page, q }: { tenant: Tenant; page: string; q: string })
           </div>
         </div>
 
-        <div className="mx-3 mb-4 hidden items-center justify-between rounded-[10px] bg-white/[0.06] px-3 py-2.5 md:flex">
-          <div className="min-w-0">
-            <p className="truncate text-[13px] font-semibold text-white">{tenant.name}</p>
-            <p className="truncate text-[11px] text-white/50">Ahmedabad · Growth plan</p>
-          </div>
+        <div className="relative mx-3 mb-4 flex items-center gap-2.5 rounded-[10px] bg-white/[0.06] px-3 py-2.5">
+          <ModIcon className="size-4 shrink-0 text-coral" aria-hidden />
+          <p className="min-w-0 flex-1 truncate text-[13px] font-semibold text-white">{mod.label}</p>
           <ChevronsUpDown className="size-3.5 shrink-0 text-white/40" aria-hidden />
+          <select
+            aria-label="Module"
+            value={mod.label}
+            onChange={(e) => { location.hash = `#/${NAV.find((g) => g.label === e.target.value)!.items[0].to}`; }}
+            className="absolute inset-0 cursor-pointer text-black opacity-0"
+          >
+            {NAV.map((g) => <option key={g.label} value={g.label}>{g.label}{count(g.badge) ? ` (${count(g.badge)})` : ''}</option>)}
+          </select>
         </div>
 
-        <div className="flex flex-1 gap-1 overflow-x-auto px-3 pb-3 md:block md:space-y-1 md:overflow-y-auto">
-          {NAV.map((g) => {
-            const isActive = g.items.some((i) => i.to === page || i.also?.includes(page));
-            const Icon = g.icon;
-            const head = `flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-[13px] font-medium transition-colors ${
-              isActive ? 'text-white' : 'text-white/65 hover:bg-white/[0.06] hover:text-white'
-            }`;
-            const icon = <Icon className={`size-4 ${isActive ? 'text-coral' : 'text-white/50'}`} aria-hidden />;
-            const badge = g.badge && <span className="num ml-auto rounded-full bg-coral px-1.5 text-[11px] font-semibold text-white">{g.badge}</span>;
-            if (g.items.length === 1)
-              return (
-                <a key={g.label} href={`#/${g.items[0].to}`} aria-current={isActive ? 'page' : undefined} className={`${head} ${isActive ? 'bg-white/[0.12]' : ''}`}>
-                  {icon}<span>{g.label}</span>{badge}
-                </a>
-              );
-            const open = toggled[g.label] ?? isActive;
+        <div className="flex flex-1 gap-1 overflow-x-auto px-3 pb-3 md:block md:space-y-0.5 md:overflow-y-auto">
+          {mod.items.length > 1 && mod.items.map((i) => {
+            const on = i.to === page || Boolean(i.also?.includes(page));
             return (
-              <div key={g.label}>
-                <button type="button" aria-expanded={open} onClick={() => setToggled((t) => ({ ...t, [g.label]: !open }))} className={head}>
-                  {icon}<span>{g.label}</span>{badge}
-                  {open ? <ChevronDown className={`${badge ? '' : 'ml-auto '}size-3.5 text-white/40`} /> : <ChevronRight className={`${badge ? '' : 'ml-auto '}size-3.5 text-white/40`} />}
-                </button>
-                {open && (
-                  <div className="mt-0.5 space-y-0.5 pl-6">
-                    {g.items.map((i) => {
-                      const on = i.to === page || Boolean(i.also?.includes(page));
-                      return (
-                        <a key={i.to} href={`#/${i.to}`} aria-current={on ? 'page' : undefined} className={navLinkClass(on)}>
-                          <span>{i.label}</span>
-                          {i.badge && <span className="num rounded-full bg-coral px-1.5 text-[11px] font-semibold text-white">{i.badge}</span>}
-                        </a>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              <a key={i.to} href={`#/${i.to}`} aria-current={on ? 'page' : undefined} className={navLinkClass(on)}>
+                <span>{i.label}</span>
+                {count(i.badge) && <span className="num rounded-full bg-coral px-1.5 text-[11px] font-semibold text-white">{count(i.badge)}</span>}
+              </a>
             );
           })}
         </div>
@@ -143,8 +160,8 @@ function Shell({ tenant, page, q }: { tenant: Tenant; page: string; q: string })
               name="q"
               defaultValue={q}
               type="search"
-              placeholder="Search leads, contacts, invoices, items"
-              aria-label="Search leads, contacts, invoices, items"
+              placeholder={clinic ? 'Search patients by name or phone' : 'Search leads, contacts, invoices, items'}
+              aria-label={clinic ? 'Search patients by name or phone' : 'Search leads, contacts, invoices, items'}
               className="w-full rounded-[10px] border border-line bg-paper py-1.5 pr-8 pl-9 text-[13px] placeholder:text-ink-faint focus:bg-surface"
             />
             <kbd className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-ink-faint">
@@ -153,6 +170,7 @@ function Shell({ tenant, page, q }: { tenant: Tenant; page: string; q: string })
           </form>
 
           <div className="ml-auto flex items-center gap-2.5">
+            {clinic && <a href="#/m" className="hidden text-xs font-medium text-ink-soft hover:text-ink sm:inline">Phone app</a>}
             <button
               type="button"
               onClick={() => setAskOpen(true)}
@@ -171,13 +189,32 @@ function Shell({ tenant, page, q }: { tenant: Tenant; page: string; q: string })
               <Bell className="size-4" aria-hidden />
               <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-coral" />
             </button>
+            <div className="relative hidden items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink md:flex">
+              <span className="max-w-44 truncate">{tenant.name}</span>
+              {tenants.length > 1 && (
+                <>
+                  <ChevronsUpDown className="size-3.5 text-ink-faint" aria-hidden />
+                  <select
+                    aria-label="Switch business"
+                    value={tenant.id}
+                    onChange={(e) => switchTenant(e.target.value)}
+                    className="absolute inset-0 cursor-pointer opacity-0"
+                  >
+                    {tenants.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </select>
+                </>
+              )}
+            </div>
             <div className="hidden items-center gap-2.5 pl-1 sm:flex">
-              <Avatar name="Rakesh Patel" size={30} />
+              <Avatar name={tenant.display_name || tenant.name} size={30} />
               <div className="leading-tight">
-                <p className="text-xs font-semibold text-ink">Rakesh Patel</p>
-                <p className="text-[11px] text-ink-soft">Owner</p>
+                <p className="max-w-40 truncate text-xs font-semibold text-ink">{tenant.display_name || tenant.name}</p>
+                <p className="text-[11px] text-ink-soft capitalize">{tenant.role}</p>
               </div>
             </div>
+            <button type="button" onClick={logout} aria-label="Log out" title="Log out" className="grid size-8 place-items-center rounded-full border border-line bg-surface text-ink-soft hover:bg-paper">
+              <LogOut className="size-4" aria-hidden />
+            </button>
           </div>
         </header>
 
@@ -226,7 +263,7 @@ function Shell({ tenant, page, q }: { tenant: Tenant; page: string; q: string })
               <input
                 value={askPrompt}
                 onChange={(e) => setAskPrompt(e.target.value)}
-                placeholder="Ask anything about Nova Enterprises..."
+                placeholder={`Ask anything about ${tenant.name}...`}
                 className="flex-1 rounded-[10px] border border-line bg-paper px-3 py-2 text-[13px]"
               />
               <button type="submit" className="rounded-[10px] bg-coral px-4 py-2 text-xs font-medium text-white hover:bg-coral/90">

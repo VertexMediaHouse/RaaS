@@ -11,15 +11,17 @@ class Project(TenantModel, Updated):
     due_on = models.DateField(null=True, blank=True)
     billing = enum("none fixed hourly retainer", default="none")
     budget_paise = paise()
+    scope = models.TextField(blank=True, help_text="AI drafts from the proposal; a human confirms")
     hourly_rate_paise = paise()
 
 
 class Task(TenantModel, Ref, Updated):
+    OPEN = ["todo", "doing", "review"]
     project = models.ForeignKey(Project, null=True, blank=True, on_delete=models.CASCADE, related_name="tasks")
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.CASCADE, related_name="subtasks")
     title = models.CharField(max_length=300)
     description = models.TextField(blank=True)
-    status = enum("todo doing done cancelled", default="todo")
+    status = enum("todo doing review done cancelled", default="todo")
     priority = enum("low normal high urgent", default="normal")
     assignee_user_id = models.UUIDField(null=True, blank=True)
     due_at = models.DateTimeField(null=True, blank=True)

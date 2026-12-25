@@ -61,7 +61,7 @@ class Session(TenantModel, Updated):
 class Attendee(TenantModel, Updated):
     session = models.ForeignKey(Session, on_delete=models.CASCADE, related_name="attendees")
     contact = models.ForeignKey(Contact, on_delete=models.CASCADE, related_name="+")
-    status = enum("booked confirmed checked_in completed no_show cancelled", default="booked")
+    status = enum("booked confirmed checked_in in_progress completed no_show cancelled", default="booked")
     source = enum("staff booking_page whatsapp ai", default="staff")
     subscription_id = models.UUIDField(null=True, blank=True, help_text="subscriptions_subscription the session is taken from")
     notes = models.TextField(blank=True)

@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
+import { BACKEND, DEMO, getToken, setDevToken, signOut, testMode } from './auth';
 
-export type Tenant = { id: string; name: string; role: string };
+export type Tenant = { id: string; name: string; role: string; city: string; display_name: string; industry?: string };
 export type Contact = { id: string; name: string; phone: string; email: string; lifecycle_stage: string; tags: string[]; created_at: string };
 export type Conversation = {
-  id: string; contact: string; contact_name: string; contact_phone: string; channel: string;
+  id: string; contact: string; contact_name: string; contact_phone: string; channel: string; channel_account?: string;
   status: string; last_message_at: string | null; last_preview: string; unread_count: number;
+  contact_source?: string; ai_enabled?: boolean; urgent_at?: string | null; handover_reason?: '' | 'urgent' | 'staff';
+  assignee_user_id?: string | null;
 };
+/** The chat needs a person: the AI handed it over, or someone paused the AI. */
+export const needsHuman = (c: Conversation) => c.status !== 'closed' && (!!c.handover_reason || c.ai_enabled === false);
 export type Message = { id: string; direction: 'in' | 'out'; body: string; status: string; created_at: string };
 export type Stage = 'new' | 'contacted' | 'qualified' | 'won' | 'lost';
 export type Deal = {
@@ -15,40 +20,102 @@ export type Deal = {
 export type TimelineEvent = { id: string; module: string; type: string; payload: Record<string, string>; occurred_at: string };
 export type ResultRow = { module: string; metric: string; unit: string; total: number; last_30d: number; events: number };
 
-let session: { token: string; tenant: Tenant; userId?: string; offline?: boolean } | null = null;
+let session: { tenant: Tenant; userId?: string; offline?: boolean; tenants?: Tenant[] } | null = null;
 export const currentTenant = () => session?.tenant;
+/** Every business this person can open (the sidebar switcher). */
+export const allTenants = () => session?.tenants ?? (session ? [session.tenant] : []);
+const SAVED = 'raas.tenant';
+/** Open another business: remembered on this browser, then a reload so no page keeps the old tenant's data. */
+export function switchTenant(id: string) {
+  localStorage.setItem(SAVED, id);
+  location.hash = '#/dashboard';
+  location.reload();
+}
+const pick = (me: Me) => me.tenants.find((t) => t.id === localStorage.getItem(SAVED)) ?? me.tenants[0];
 export const currentUserId = () => session?.userId;
 export const isOfflineDemo = () => Boolean(session?.offline);
 
-/** Local dev: get a token for the seeded demo user, or fall back to offline demo mode if API is unreachable. */
+/** From GET /auth/me: the signed-in person and the businesses they can open. None = registration is not finished. */
+export type Me = { user_id: string; name: string; phone: string; email: string; tenants: Tenant[] };
+export type NewBusiness = { name: string; owner_name: string; industry: string; city: string; languages: string[] };
+
+class ApiError extends Error {
+  status: number;
+  constructor(status: number, text: string) {
+    super(`Request failed (${status}): ${text.slice(0, 200)}`);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init?: { method?: string; body?: unknown }, tenantId?: string): Promise<T> {
+  const token = await getToken(); // none: the Google session cookie, if any, says who this is
+  const res = await fetch(`${BACKEND}${path}`, {
+    method: init?.method ?? 'GET',
+    credentials: 'include',
+    headers: { ...(token && { Authorization: `Bearer ${token}` }), 'Content-Type': 'application/json', ...(tenantId && { 'X-Tenant-ID': tenantId }) },
+    body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+  });
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+  return (res.status === 204 ? undefined : await res.json()) as T;
+}
+
+export function openTenant(tenant: Tenant, userId: string, tenants?: Tenant[]) {
+  session = { tenant, userId, tenants };
+  return tenant;
+}
+
+/** Who is signed in on this browser. `me` is null when signed out; `tenant` is missing until a business is registered. */
+export async function restore(): Promise<{ me: Me | null; tenant?: Tenant }> {
+  const token = await getToken();
+  if (token === DEMO) return { me: null, tenant: await devLogin() };
+  try {
+    const me = await request<Me>('/auth/me');
+    return { me, tenant: me.tenants.length ? openTenant(pick(me), me.user_id, me.tenants) : undefined };
+  } catch (e) {
+    const signedOut = e instanceof ApiError && e.status === 401;
+    if (!signedOut && (token || !testMode)) throw e; // test mode without a server: the login page still opens the demo
+    if (signedOut && token) await signOut();
+    return { me: null };
+  }
+}
+
+/** Registration step 2: the signed-in person becomes the owner of a new business. */
+export async function createBusiness(body: NewBusiness): Promise<Tenant> {
+  const t = await request<{ id: string; name: string; city: string }>('/api/tenants', { method: 'POST', body });
+  return { id: t.id, name: t.name, city: t.city, role: 'owner', display_name: body.owner_name, industry: body.industry };
+}
+
+/** Test mode: open the seeded demo business, or the offline demo if the API is unreachable. */
 export async function devLogin(): Promise<Tenant> {
   try {
-    const res = await fetch('/api/dev/token', { method: 'POST' });
+    const res = await fetch(`${BACKEND}/api/dev/token`, { method: 'POST' });
     if (res.ok) {
-      const { access_token } = await res.json();
-      const me = await fetch('/api/me', { headers: { Authorization: `Bearer ${access_token}` } }).then((r) => r.json());
-      if (me.tenants?.length) {
-        session = { token: access_token, tenant: me.tenants[0], userId: me.user_id };
-        return session.tenant;
-      }
+      setDevToken((await res.json()).access_token);
+      const me = await request<Me>('/auth/me');
+      if (me.tenants.length) return openTenant(pick(me), me.user_id, me.tenants);
     }
   } catch {
     // Backend not running; fall back to demo tenant so UI remains interactive.
   }
-  session = { token: 'demo', tenant: { id: 'demo-nova', name: 'Nova Enterprises', role: 'owner' }, offline: true };
+  setDevToken(DEMO);
+  session = { tenant: { id: 'demo-nova', name: 'Nova Enterprises', city: 'Ahmedabad', role: 'owner', display_name: 'Rakesh Patel' }, offline: true };
   return session.tenant;
 }
 
 export async function api<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   if (!session) throw new Error('Not signed in');
   if (session.offline) throw new Error('Offline demo mode');
-  const res = await fetch(`/api${path}`, {
-    method: init?.method ?? 'GET',
-    headers: { Authorization: `Bearer ${session.token}`, 'X-Tenant-ID': session.tenant.id, 'Content-Type': 'application/json' },
-    body: init?.body === undefined ? undefined : JSON.stringify(init.body),
-  });
-  if (!res.ok) throw new Error(`Request failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
-  return (res.status === 204 ? undefined : await res.json()) as T;
+  try {
+    return await request<T>(`/api${path}`, init, session.tenant.id);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) await logout(); // the session ended: back to the login page
+    throw e;
+  }
+}
+
+export async function logout() {
+  await signOut();
+  location.reload();
 }
 
 /** GET a path; `reload` refetches. pollMs keeps it fresh (inbox). */
@@ -90,11 +157,38 @@ export type MarketingSummary = {
   qualified: { total: number; by_channel: Record<string, number> };
   spend_paise: { total: number; by_channel: Record<string, number> };
   cost_per_lead_paise: number | null;
+  revenue_paise?: { total: number; by_channel: Record<string, number> };
   website: { enquiries: number };
   calls: { made: number; received: number; connected: number; meetings: number; minutes: number };
   email: { sent: number; open_rate: number | null; reply_rate: number | null };
   social: { posts: Record<string, number> };
   reviews: { count: number; avg_rating: number | null; unreplied: number };
-  waiting_approval: { campaigns: number; posts: number; reviews: number };
+  waiting_approval: { campaigns: number; posts: number; reviews: number; ads: number };
+  needs_you: number;
 };
 export type ChannelAccount = { id: string; channel: string; display_name: string; display_phone: string; status: string };
+export type Campaign = {
+  id: string; kind: string; name: string; channel_account: string; channel: string; template: string | null; subject: string;
+  body: string; segment: string | null; status: 'draft' | 'scheduled' | 'sending' | 'done' | 'cancelled'; scheduled_at: string | null;
+  counts: { recipients?: number; skipped_no_consent?: number; opted_out?: number; demo?: boolean }; created_at: string;
+};
+export type SegmentFilter = { lifecycle_stage?: string[]; source?: string[]; tags?: string[]; language?: string };
+export type Segment = { id: string; name: string; filter: SegmentFilter };
+export type Audience = { contacts: number; agreed: number; opted_out: number };
+export type Template = {
+  id: string; channel_account: string; name: string; language: string; category: string; body: string; variables: string[];
+  provider_status: 'draft' | 'pending' | 'approved' | 'rejected'; dlt_template_id: string;
+};
+export type Agent = {
+  id: string; kind: 'chat' | 'voice'; channel_account: string | null; name: string; instructions: string; knowledge: string;
+  tone: string; language: string; handover_rules: Record<string, unknown>; enabled: boolean;
+};
+/** Save an agent's changes; with no agent yet, make one from `create` plus the changes. */
+export const saveAgent = (agent: Agent | undefined, patch: Partial<Agent>, create: Partial<Agent>) => (agent
+  ? api<Agent>(`/marketing/agents/${agent.id}`, { method: 'PATCH', body: patch })
+  : api<Agent>('/marketing/agents', { method: 'POST', body: { ...create, ...patch } }));
+/** A lead or contact source -> its channel, as the server's source_channel: marketing:whatsapp -> whatsapp, site:x -> website. */
+export const sourceChannel = (source?: string) => {
+  const [kind, rest] = (source || 'unknown').split(':', 2);
+  return kind === 'marketing' ? rest : kind === 'site' ? 'website' : kind;
+};

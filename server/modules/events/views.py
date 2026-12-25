@@ -7,7 +7,6 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
-from core.access import check_members
 from core.api import TenantViewSet, between, router, serializer_for
 from core.contacts import find_or_create_contact, normalize_phone
 from core.events import record
@@ -46,10 +45,6 @@ r.register("listings", ListingViewSet, basename="listing")
 class RegistrationSerializer(serializer_for(Registration, read_only=("registered_at",))):
     title = serializers.CharField(source="listing.title", read_only=True)
     starts_at = serializers.DateTimeField(source="listing.starts_at", read_only=True)
-
-    def validate_attendee_user_ids(self, v):
-        check_members(v, "attendee_user_ids")
-        return v
 
     def validate(self, attrs):
         if self.instance and attrs.get("listing", self.instance.listing) != self.instance.listing:

@@ -12,7 +12,7 @@ A multi-tenant business operating system, India first (GST, INR). One platform r
 
 - **Server** (`server/`): Django + Django REST Framework on Postgres 17 (Supabase in production). Every tenant table uses row-level security.
 - **Web** (`client/web/`): React 19, TypeScript, Vite, Tailwind 4.
-- **Auth**: Supabase JWTs, verified by Django.
+- **Auth**: phone codes through Supabase (JWTs verified by Django), or Continue with Google (Django session cookie).
 
 ## Requirements
 
@@ -27,9 +27,11 @@ A multi-tenant business operating system, India first (GST, INR). One platform r
    |---|---|
    | Django | `DJANGO_SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `NUM_PROXIES` |
    | Database | `DATABASE_URL` (app role), `DATABASE_URL_OWNER` (owner role, backend only) |
-   | Auth | `SUPABASE_JWKS_URL`, `SUPABASE_JWT_SECRET`, `SUPABASE_JWT_AUDIENCE`, `DEV_AUTH` |
+   | Auth | `SUPABASE_JWKS_URL`, `SUPABASE_JWT_SECRET`, `SUPABASE_JWT_AUDIENCE`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `DEV_AUTH` |
+   | Google login | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `FRONTEND_URL`, `JWT_SECRET`, `VITE_BACKEND_URL` (web app; empty in dev) |
    | Encryption | `RAAS_ENCRYPTION_KEY` (Fernet key for stored connection secrets) |
-   | Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI`, `GOOGLE_FRONTEND_RETURN_URL`, `GOOGLE_ADS_DEVELOPER_TOKEN`, `GOOGLE_ADS_LOGIN_CUSTOMER_ID` |
+   | Google Business and Ads | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI`, `GOOGLE_FRONTEND_RETURN_URL` |
+   | Assistant | `ANTHROPIC_API_KEY` (or `ant auth login`, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart), `ASSISTANT_MODEL` (default `claude-opus-5-6`) |
 
 2. Install dependencies:
 
@@ -66,7 +68,7 @@ In a third terminal, start the web app:
 cd client && pnpm dev
 ```
 
-Open http://localhost:5173. The dev server sends `/api` to port 8000 and signs you in automatically.
+Open http://localhost:5173. The dev server sends `/api` and `/auth` to port 8000. Without Supabase keys, log in with any Indian mobile number and the code `123456`, or choose "Open the demo" (needs `DEBUG=1` and `DEV_AUTH=1`).
 
 ## Test
 

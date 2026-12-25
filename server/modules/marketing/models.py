@@ -2,7 +2,7 @@ from django.db import models
 
 from core.models import Connection, Contact, File, TenantModel, Updated, enum, paise
 
-CHANNELS = "whatsapp instagram facebook linkedin email google_business google_ads voice"
+CHANNELS = "whatsapp instagram facebook linkedin email sms google_business google_ads voice"
 
 
 class ChannelAccount(TenantModel):
@@ -14,6 +14,7 @@ class ChannelAccount(TenantModel):
         FACEBOOK = "facebook"
         LINKEDIN = "linkedin"
         EMAIL = "email"
+        SMS = "sms"
         GOOGLE_BUSINESS = "google_business"
         GOOGLE_ADS = "google_ads"
         VOICE = "voice"
@@ -43,6 +44,8 @@ class Conversation(TenantModel):
     last_message_at = models.DateTimeField(null=True, blank=True)
     last_preview = models.CharField(max_length=120, blank=True)
     unread_count = models.PositiveIntegerField(default=0)
+    urgent_at = models.DateTimeField(null=True, blank=True, help_text="Set when an inbound message had urgent words")
+    handover_reason = enum("urgent staff", blank=True, default="", help_text="Why the AI stopped and staff must reply")
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["channel_account", "contact"], name="conversation_unique")]
@@ -57,6 +60,7 @@ class Template(TenantModel, Updated):
     variables = models.JSONField(default=list, blank=True)
     provider_status = enum("draft pending approved rejected", default="draft")
     external_id = models.CharField(max_length=200, blank=True)
+    dlt_template_id = models.CharField(max_length=30, blank=True, help_text="SMS only: DLT-registered template id")
 
 
 class Message(TenantModel):
@@ -242,10 +246,19 @@ class Review(TenantModel):
 
 class AdCampaign(TenantModel, Updated):
     channel_account = models.ForeignKey(ChannelAccount, on_delete=models.CASCADE, related_name="+")
-    external_id = models.CharField(max_length=200)
+    external_id = models.CharField(max_length=200, blank=True, help_text="Provider id; blank for a draft made in RaaS")
     name = models.CharField(max_length=200)
-    status = models.CharField(max_length=30, blank=True)
+    status = models.CharField(max_length=30, blank=True, help_text="RaaS drafts: draft, approved, in_review, live, paused")
     daily_budget_paise = paise()
+    goal = models.CharField(max_length=60, blank=True)
+    radius_km = models.PositiveSmallIntegerField(null=True, blank=True)
+    monthly_budget_paise = paise()
+    spec = models.JSONField(default=dict, blank=True, help_text="Draft: headlines, descriptions, keywords, blocked, caption; "
+                            "`google`: resource names once it runs on Google Ads")
+    final_url = models.URLField(max_length=500, blank=True, help_text="Landing page the ad opens")
+    approved_by_user_id = models.UUIDField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
 
 
 class AdMetric(TenantModel):

@@ -98,8 +98,9 @@ Modules only point at core. Example flows (events, no cross-module FK):
 
 | Table | Purpose and key columns | State |
 |---|---|---|
-| `core_tenant` | name, gstin (one per business), state_code. Add: legal_name, pan, industry, address_line, city, pincode, logo_file_id, fy_start_month (4), status (active/closing), closing_requested_at. | built, extend |
-| `core_membership` | user_id (Supabase), role. Built: `role` text kept (owner/admin/member/accountant), plus `custom_role` FK → core_role, display_name, email, phone, status (invited/active/disabled). | built, extend |
+| `core_tenant` | name, gstin (one per business), state_code. Add: legal_name, pan, industry, address_line, city, pincode, languages (en/hi/gu, preferred first), logo_file_id, fy_start_month (4), status (active/closing), closing_requested_at. | built, extend |
+| `core_user` | Global. People who sign in with Google: google_id (unique), email, name, avatar. Phone users live in Supabase Auth. | built |
+| `core_membership` | user_id (Supabase or `core_user`), role. Built: `role` text kept (owner/admin/member/accountant), plus `custom_role` FK → core_role, display_name, email, phone, status (invited/active/disabled). | built, extend |
 | `core_role` | name, permissions `text[]` (`'crm.deal.edit'`), record_scope (own/team/all), is_system. Seeded roles and their default scopes: proposal, not decided. | new |
 | `core_team` / `_teammember` | Team: name, lead_user_id. Member: team_id, user_id. Gives `record_scope = team` its meaning. | new |
 | `core_contact` | The only customer and vendor record. Add: organisation_id (self FK: person at a company), is_vendor, pan, language (for messages), source (first touch), custom jsonb, archived_at. | built, extend |
@@ -253,7 +254,7 @@ Only RaaS tenants take part. A response creates, in the seller's tenant, the buy
 
 | Table | Purpose |
 |---|---|
-| `assistant_thread` / `_message` | Tenant-scoped chats with the AI assistant. It answers through Django queries under the same RLS context, so it never sees another tenant. |
+| `assistant_thread` / `_message` | Tenant-scoped chats with the AI assistant, private to `user_id`. A message is one Claude API message: `seq` orders it in the thread (unique), `blocks` holds its content blocks verbatim for replay, `content` the text a person reads; role `tool` = tool results. Answers come from the API under the same RLS context, so it never sees another tenant. |
 | `platform_plan` / `_planfee` | Global. Plan: name, monthly_price_paise. Fee: plan_id, metric, fee_paise per counted result. |
 | `platform_subscription` | tenant_id, plan_id, status, period_start, period_end, gateway refs (gateway to decide). |
 
@@ -272,7 +273,7 @@ Owner, 2026-12-17: target industries are clinics, salons and gyms; retail and re
 | `booking_availability` | resource_id, weekday, start_time, end_time. Weekly hours. |
 | `booking_timeoff` | resource_id, starts_at, ends_at, reason. Leave, holidays, breaks. |
 | `booking_session` | One slot on one resource. service_id, resource_id, starts_at, ends_at, capacity, status (scheduled/cancelled/done), recurrence_rule (gym classes, coaching batches). **No double booking in the database**: `exclude using gist (resource_id with =, tstzrange(starts_at, ends_at) with &&) where (status <> 'cancelled')` (needs the `btree_gist` extension). |
-| `booking_attendee` | session_id, contact_id, status (booked/confirmed/checked_in/completed/no_show/cancelled), source (staff/booking_page/whatsapp/ai), subscription_id (sessions taken from a membership), notes. Unique (session, contact). Coaching attendance and gym check-ins are attendee status. |
+| `booking_attendee` | session_id, contact_id, status (booked/confirmed/checked_in/in_progress/completed/no_show/cancelled; in_progress = with the doctor, keeps the slot), source (staff/booking_page/whatsapp/ai), subscription_id (sessions taken from a membership), notes. Unique (session, contact). Coaching attendance and gym check-ins are attendee status. |
 
 ### 16b. Sales orders and POS (retail, restaurants, trading)
 
@@ -318,6 +319,8 @@ Photos are `core_file` rows with ref `service.job`. Online only (owner decision)
 4. Revoke update/delete on `core_timelineevent`.
 5. CheckConstraints on existing status/kind columns.
 6. `core_contact` + `core_tenant` new columns (section 5).
+8. Clinic phone app (2026-12-23): `marketing_conversation.urgent_at`, `handover_reason` (urgent, staff); `marketing_adcampaign` drafts made in RaaS: `goal`, `radius_km`, `monthly_budget_paise`, `spec` (headlines, descriptions, keywords, blocked words, caption), `approved_by_user_id`, `approved_at`, `started_at`; `external_id` may be blank for a draft. Clinic custom field `allergies` on contacts (core 0010).
+9. Google Ads from RaaS (2026-12-24): `marketing_adcampaign.final_url` (landing page); `spec.google` holds the Google resource names (budget, campaign, ad_group, ad) of an ad RaaS made on Google (marketing 0008).
 
 ## 18. Scale notes
 
@@ -345,6 +348,17 @@ Largest tables: timeline events, messages, message events, campaign recipients, 
 | Industry data | Custom objects | `core_objecttype`, `core_record`, `core_recordlink`. |
 | New modules | Booking, sales orders and POS, memberships and subscriptions, website forms and booking pages (field service from the industry list) | Section 16. |
 | Leaving | Owner exports, data deleted after a grace period (length not decided) | `core_tenant.status`, `closing_requested_at`; purge job. Accounting retention: to verify. |
+
+7. Added 2026-12-23 from the owner's board (My First Board.pdf, 22 Dec 2026):
+   - `accounting_tallysync`: outbox for the RaaS Tally Agent (party ledger, sales, receipt and purchase vouchers). `unique (tenant_id, key)` stops duplicate entries; status `pending_approval → approved → sent | failed`, with attempts and last_error for retries. Audited.
+   - `accounting_tallyledger`: ledgers and balances read from Tally (build step 1). A cache, replaced on each sync.
+   - `accounting_filing`: one statutory return or payment (GSTR-1/2B/3B/4/9/9C, CMP-08, TDS challan, Forms 130/131/138/140/143, advance tax, tax audit, ITR, PF, ESI, PT). It drives the due-date calendar and CA review. `unique (tenant_id, form, period_start)`. Audited.
+   - `hrms_jobopening` and `hrms_candidate` (recruitment): JD, stage `applied → shortlisted → interview → offered → joined | rejected`, AI score and reason. The applicant is a core contact; the resume is a core file. Audited.
+   - `platform_creditentry`: AI and provider credits ledger (1 credit = Rs 1 of provider cost before GST). Append-only; balance = sum(credits).
+   - `marketing`: channel `sms`; `marketing_template.dlt_template_id` (sender ID = channel account external_id).
+   - `crm_deal.score` (hot, warm, cold); `tasks_task.status` gains `review`; `tasks_project.scope`.
+
+
 
 ## To verify (official docs needed before code)
 

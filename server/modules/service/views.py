@@ -5,7 +5,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
-from core.access import check_members, scoped
+from core.access import scoped
 from core.api import TenantViewSet, between, router, serializer_for
 from core.models import File
 
@@ -25,10 +25,6 @@ class JobSerializer(serializer_for(Job, read_only=("number", "status", "started_
                                               and isinstance(i.get("done", False), bool) for i in v):
             raise ValidationError("A list of {label, done}")
         return [{"label": i["label"], "done": i.get("done", False)} for i in v]
-
-    def validate_technician_user_id(self, v):
-        check_members([v], "technician_user_id")
-        return v
 
     def validate(self, attrs):
         get = lambda f: attrs[f] if f in attrs else getattr(self.instance, f, None)  # noqa: E731

@@ -5,7 +5,6 @@ from django.urls import path
 from rest_framework import serializers
 from rest_framework.response import Response
 
-from core.access import check_members
 from core.api import crud, router, serializer_for
 from core.public import enter_tenant, is_bot, public
 
@@ -13,16 +12,17 @@ from . import services
 from .models import Form, Page, Submission
 
 r = router()
-r.register("pages", crud(Page, "sites.page", filters=("kind", "published"), search=("title", "slug")))
+class PageSerializer(serializer_for(Page)):
+    def validate_content(self, v):
+        return services.check_content(v)
+
+
+r.register("pages", crud(Page, "sites.page", serializer=PageSerializer, filters=("kind", "published"), search=("title", "slug")))
 
 
 class FormSerializer(serializer_for(Form)):
     def validate_fields(self, v):
         return services.check_fields(v)
-
-    def validate_notify_user_ids(self, v):
-        check_members(v, "notify_user_ids")
-        return v
 
 
 r.register("forms", crud(Form, "sites.form", serializer=FormSerializer, filters=("page",)))

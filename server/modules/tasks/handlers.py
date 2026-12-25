@@ -27,7 +27,7 @@ def approval_task(event):
 
 @on("core.approval_decided")
 def close_approval_task(event):
-    for task in Task.objects.filter(ref_type="core.approval", ref_id=event.payload["approval_id"], status__in=["todo", "doing"]):
+    for task in Task.objects.filter(ref_type="core.approval", ref_id=event.payload["approval_id"], status__in=Task.OPEN):
         previous, task.status = task.status, "done"
         task.save(update_fields=["status", "updated_at"])
         services.on_status(task, previous, actor_user_id=event.actor_user_id)
@@ -36,7 +36,7 @@ def close_approval_task(event):
 @on("inventory.stock_low")
 def reorder_task(event):
     p = event.payload
-    if Task.objects.filter(ref_type="inventory.itemsetting", ref_id=p["item_setting_id"], status__in=["todo", "doing"]).exists():
+    if Task.objects.filter(ref_type="inventory.itemsetting", ref_id=p["item_setting_id"], status__in=Task.OPEN).exists():
         return
     qty = f", order {p['reorder_qty']}" if p.get("reorder_qty") else ""
     Task.objects.create(

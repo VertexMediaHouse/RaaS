@@ -13,7 +13,7 @@ from core.events import record
 
 from .models import Attendee, Availability, Resource, Session, TimeOff
 
-LIVE = ("booked", "confirmed", "checked_in", "completed")
+LIVE = ("booked", "confirmed", "checked_in", "in_progress", "completed")
 
 
 def _busy(resource, start, end):
@@ -116,7 +116,8 @@ def book(tenant_id, *, contact, service=None, starts_at=None, resource=None, ses
 MOVES = {
     "confirmed": ("booked",),
     "checked_in": ("booked", "confirmed"),
-    "completed": ("booked", "confirmed", "checked_in"),
+    "in_progress": ("checked_in",),  # with the doctor (or stylist): the waiting room queue moves on
+    "completed": ("booked", "confirmed", "checked_in", "in_progress"),
     "no_show": ("booked", "confirmed"),
     "cancelled": ("booked", "confirmed"),
 }

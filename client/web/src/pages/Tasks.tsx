@@ -5,14 +5,14 @@ import { shortDate, time, when } from '../format';
 import { Avatar, Empty, ErrorNote, Field, Loading, Modal, PageHeader, SegmentedTabs, btn, inputCls } from '../ui';
 
 export type Task = {
-  id: string; title: string; description: string; status: 'todo' | 'doing' | 'done' | 'cancelled'; priority: string;
+  id: string; title: string; description: string; status: 'todo' | 'doing' | 'review' | 'done' | 'cancelled'; priority: string;
   assignee_user_id: string | null; due_at: string | null; completed_at: string | null; recurrence_rule: string;
   ref_type: string; source_event: string | null; created_at: string;
 };
 type Comment = { id: string; user_id: string; body: string; created_at: string };
 
 const VIEWS = ['My tasks', 'Team board', 'Recurring'] as const;
-const OPEN = (t: Task) => t.status === 'todo' || t.status === 'doing';
+const OPEN = (t: Task) => t.status === 'todo' || t.status === 'doing' || t.status === 'review';
 const sameDay = (iso: string, now: Date) => new Date(iso).toDateString() === now.toDateString();
 
 /** Which section of "My tasks" a task sits in; null hides it (old done or cancelled work). */
@@ -229,7 +229,7 @@ function Row({ t, who, onToggle, onOpen }: { t: Task; who: string; onToggle: (t:
   );
 }
 
-const COLUMNS = [['todo', 'To do'], ['doing', 'Doing'], ['done', 'Done this week']] as const;
+const COLUMNS = [['todo', 'To do'], ['doing', 'Doing'], ['review', 'Review'], ['done', 'Done this week']] as const;
 
 function Board({ tasks, name, onSave, onOpen }: {
   tasks: Task[]; name: (uid: string | null) => string; onSave: (id: string, b: Partial<Task>) => Promise<void>; onOpen: (t: Task) => void;
@@ -237,7 +237,7 @@ function Board({ tasks, name, onSave, onOpen }: {
   const weekAgo = Date.now() - 7 * 86400000;
   const move = (t: Task, status: Task['status']) => onSave(t.id, { status }).catch(() => {});
   return (
-    <div className="grid gap-4 md:grid-cols-3">
+    <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
       {COLUMNS.map(([status, label]) => {
         const col = tasks.filter((t) => t.status === status && (status !== 'done' || (t.completed_at && new Date(t.completed_at).getTime() > weekAgo)));
         return (
@@ -252,6 +252,7 @@ function Board({ tasks, name, onSave, onOpen }: {
                 </div>
                 <div className="flex gap-1.5">
                   {status === 'todo' && <button type="button" className={btn.ghost} onClick={() => move(t, 'doing')}>Start</button>}
+                  {status === 'doing' && <button type="button" className={btn.ghost} onClick={() => move(t, 'review')}>Send for review</button>}
                   {status !== 'done' && <button type="button" className={btn.dark} onClick={() => move(t, 'done')}>Done</button>}
                   {status === 'done' && <button type="button" className={btn.ghost} onClick={() => move(t, 'todo')}>Reopen</button>}
                 </div>
@@ -359,7 +360,7 @@ function TaskDialog({ task, members, me, onClose, onSave }: {
           {task && (
             <Field label="Status">
               <select name="status" defaultValue={task.status} className={inputCls}>
-                <option value="todo">To do</option><option value="doing">Doing</option><option value="done">Done</option><option value="cancelled">Cancelled</option>
+                <option value="todo">To do</option><option value="doing">Doing</option><option value="review">Review</option><option value="done">Done</option><option value="cancelled">Cancelled</option>
               </select>
             </Field>
           )}

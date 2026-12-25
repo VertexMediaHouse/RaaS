@@ -48,6 +48,38 @@ def check_fields(fields):
     return out
 
 
+HOST = re.compile(r"(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+
+
+def check_content(c):
+    """A page's content: {headline?, tagline?, offer?, sections?: [{id, title, body, on}], domain?: {name, status}}. Other keys
+    are kept. The domain is always "pending": nothing checks DNS yet (to verify), so no one can mark it connected."""
+    if not isinstance(c, dict):
+        raise ValidationError("An object")
+    c = dict(c)
+    for k in ("headline", "tagline", "offer"):
+        if k in c and (not isinstance(c[k], str) or len(c[k]) > 300):
+            raise ValidationError(f"{k}: text, at most 300 letters")
+    if "sections" in c:
+        s = c["sections"]
+        if not isinstance(s, list) or len(s) > 30 or not all(
+                isinstance(x, dict) and isinstance(x.get("title"), str) and x["title"].strip() and isinstance(x.get("body", ""), str) for x in s):
+            raise ValidationError("sections: up to 30, each with a title and text")
+        c["sections"] = [{"id": str(x.get("id") or i)[:40], "title": x["title"].strip()[:120], "body": x.get("body", "")[:2000],
+                          "on": x.get("on") is not False} for i, x in enumerate(s)]
+    if "domain" in c:
+        d = c["domain"]
+        if not d:
+            del c["domain"]
+        else:
+            name = str(d.get("name", "") if isinstance(d, dict) else "").strip().lower()
+            name = re.sub(r"^(https?://)?(www\.)?", "", name).rstrip("/")
+            if not HOST.fullmatch(name):
+                raise ValidationError("domain: a name like yourshop.in")
+            c["domain"] = {"name": name, "status": "pending"}
+    return c
+
+
 def _clean(f, v):
     t = f["type"]
     if t == "checkbox":

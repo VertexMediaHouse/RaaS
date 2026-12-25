@@ -68,6 +68,8 @@ class Tenant(models.Model):
     address_line = models.CharField(max_length=300, blank=True)
     city = models.CharField(max_length=100, blank=True)
     pincode = models.CharField(max_length=6, blank=True)
+    languages = ArrayField(models.CharField(max_length=10, choices=[("en", "English"), ("hi", "Hindi"), ("gu", "Gujarati")]),
+                           default=list, blank=True, help_text="Languages to talk to customers in, preferred first")
     logo_file_id = models.UUIDField(null=True, blank=True)
     fy_start_month = models.PositiveSmallIntegerField(default=4)
     status = enum("active closing", default="active")
@@ -76,6 +78,17 @@ class Tenant(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class User(models.Model):
+    """A person who signs in with Google. Phone users live in Supabase Auth; Membership.user_id points at either."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    google_id = models.CharField(max_length=255, unique=True)
+    email = models.TextField(blank=True)
+    name = models.TextField(blank=True)
+    avatar = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
 
 
 class TenantModel(models.Model):

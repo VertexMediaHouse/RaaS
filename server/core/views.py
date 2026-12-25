@@ -1,4 +1,5 @@
 import datetime
+import uuid
 from zoneinfo import ZoneInfo
 
 import jwt
@@ -8,13 +9,16 @@ from django.db.models import Count, Q, Sum
 from django.db.models.functions import TruncDate
 from django.http import Http404
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from .auth import IsSignedIn
+from .auth import IsSignedIn, claim_phone
+from .contacts import normalize_phone
 from .models import Membership, Result, Tenant, TimelineEvent
 
 DEMO_USER_ID = "00000000-0000-4000-8000-000000000001"
+DEV_CODE = "123456"
 
 
 @api_view(["GET"])
@@ -29,12 +33,20 @@ def health(request):
 @api_view(["GET"])
 @permission_classes([IsSignedIn])
 def me(request):
-    memberships = Membership.objects.filter(user_id=request.user.id).values("tenant_id", "role")
-    names = dict(Tenant.objects.filter(id__in=[m["tenant_id"] for m in memberships]).values_list("id", "name"))
+    """Who is signed in, from the token, and the businesses they can open. No tenants = not registered yet."""
+    claims = request.auth
+    profile = claims.get("user_metadata") or {}
+    memberships = Membership.objects.filter(user_id=request.user.id).exclude(status="disabled").order_by("created_at")
+    tenants = Tenant.objects.in_bulk([m.tenant_id for m in memberships])
     return Response(
         {
             "user_id": request.user.id,
-            "tenants": [{"id": m["tenant_id"], "name": names.get(m["tenant_id"]), "role": m["role"]} for m in memberships],
+            "name": profile.get("full_name") or "",
+            "avatar": profile.get("avatar_url") or "",
+            "phone": claim_phone(claims),
+            "email": claims.get("email", ""),
+            "tenants": [{"id": m.tenant_id, "name": tenants[m.tenant_id].name, "city": tenants[m.tenant_id].city,
+                         "industry": tenants[m.tenant_id].industry, "role": m.role, "display_name": m.display_name} for m in memberships],
         }
     )
 
@@ -98,9 +110,16 @@ def activity(request):
 @authentication_classes([])
 @permission_classes([AllowAny])
 def dev_token(request):
-    """DEBUG + DEV_AUTH only: a token for the seeded demo user, so the app runs without a Supabase project."""
+    """DEBUG + DEV_AUTH only, so the app runs without a Supabase project. No body: a token for the seeded demo user.
+    {"phone", "code"}: a token for a test user with that number; the code is always DEV_CODE and nothing is sent."""
     if not settings.DEV_AUTH:
         raise Http404
+    user = {"sub": DEMO_USER_ID}
+    if "phone" in request.data:
+        phone = normalize_phone(str(request.data["phone"]))
+        if not phone or request.data.get("code") != DEV_CODE:
+            raise ValidationError("Wrong phone or code")
+        user = {"sub": str(uuid.uuid5(uuid.NAMESPACE_URL, f"tel:{phone}")), "phone": phone.lstrip("+")}
     now = datetime.datetime.now(datetime.UTC)
-    claims = {"sub": DEMO_USER_ID, "aud": settings.SUPABASE_JWT_AUDIENCE, "iat": now, "exp": now + datetime.timedelta(hours=12)}
+    claims = {**user, "aud": settings.SUPABASE_JWT_AUDIENCE, "iat": now, "exp": now + datetime.timedelta(hours=12)}
     return Response({"access_token": jwt.encode(claims, settings.SUPABASE_JWT_SECRET, algorithm="HS256")})

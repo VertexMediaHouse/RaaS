@@ -34,9 +34,9 @@ class TaskViewSet(TenantViewSet):
         if p.get("mine") == "1":
             qs = qs.filter(assignee_user_id=self.request.user.id)
         if p.get("open") == "1":
-            qs = qs.filter(status__in=["todo", "doing"])
+            qs = qs.filter(status__in=Task.OPEN)
         if p.get("overdue") == "1":
-            qs = qs.filter(status__in=["todo", "doing"], due_at__lt=timezone.now())
+            qs = qs.filter(status__in=Task.OPEN, due_at__lt=timezone.now())
         return qs
 
     def perform_create(self, s):

@@ -1,7 +1,7 @@
 from django.conf import settings
 from django.urls import path
 
-from . import endpoints, views
+from . import dashboard, endpoints, views
 
 urlpatterns = [
     path("health", views.health),
@@ -13,6 +13,7 @@ urlpatterns = [
     path("results/daily", views.results_daily),
     path("results", views.results_recent),
     path("activity", views.activity),
+    path("dashboard", dashboard.dashboard),
     *endpoints.urlpatterns,
 ]
 if settings.DEV_AUTH:

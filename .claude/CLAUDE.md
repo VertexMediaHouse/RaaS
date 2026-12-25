@@ -17,5 +17,5 @@ Multi-tenant business OS, India first. Read docs/ARCHITECTURE.md before changing
 ## Run
 - DB: `cd server && pnpm db` (Postgres 17 on :5433, keep running)
 - Server (from server/): `RAAS_DB_ROLE=owner .venv/Scripts/python manage.py migrate`, `RAAS_DB_ROLE=owner .venv/Scripts/python manage.py seed_demo` (owner: it rewrites append-only ledgers), `.venv/Scripts/python manage.py runserver`
-- Client: `cd client && pnpm dev` (http://localhost:5173, proxies /api to :8000, dev auto sign-in)
+- Client: `cd client && pnpm dev` (http://localhost:5173, proxies /api and /auth to :8000; test code 123456 or "Open the demo")
 - Tests: `cd server && .venv/Scripts/python -m pytest`; `cd client && pnpm test && pnpm typecheck`

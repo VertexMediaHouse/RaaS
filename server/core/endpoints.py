@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from . import approvals, models as m
 from .access import can
 from .api import CustomFieldsSerializer, TenantSerializer, TenantViewSet, crud, router, serializer_for
-from .auth import IsSignedIn
+from .auth import IsSignedIn, claim_phone
 from .catalog import price_for
 from .contacts import merge, normalize_phone, sync_identities
 from .events import record
@@ -35,14 +35,19 @@ class TenantSettingsSerializer(serializers.ModelSerializer):
 @api_view(["POST"])
 @permission_classes([IsSignedIn])
 def signup(request):
-    """Create a business: tenant, owner membership, industry template. The signed-in user becomes owner."""
+    """Create a business: tenant, owner membership, industry template. The signed-in user becomes owner.
+    Body: the tenant settings, plus owner_name."""
     s = TenantSettingsSerializer(data=request.data)
     s.is_valid(raise_exception=True)
+    owner_name = str(request.data.get("owner_name") or "").strip()
+    if len(owner_name) > 200:
+        raise ValidationError({"owner_name": "Up to 200 characters"})
     tid = uuid.uuid4()
     set_context(tid, request.user.id)
     tenant = s.save(id=tid)
     claims = request.auth or {}
-    m.Membership.objects.create(tenant=tenant, user_id=request.user.id, role="owner", email=claims.get("email", ""))
+    m.Membership.objects.create(tenant=tenant, user_id=request.user.id, role="owner", display_name=owner_name,
+                                email=claims.get("email", ""), phone=claim_phone(claims))
     template = m.IndustryTemplate.objects.filter(key=tenant.industry).first() if tenant.industry else None
     if template:
         apply_template(tenant.id, template.definition)
@@ -176,6 +181,18 @@ class ContactViewSet(TenantViewSet):
         return Response([{"id": e.id, "module": e.module, "type": e.type, "payload": e.payload,
                           "actor_user_id": e.actor_user_id, "occurred_at": e.occurred_at} for e in events])
 
+    @action(detail=True, methods=["post"], verb="edit")
+    def notes(self, request, pk=None):
+        """Add a note or log a call: {"body": "...", "kind": "note" | "call"}. It lands on the timeline."""
+        contact = self.get_object()
+        body, kind = str(request.data.get("body", "")).strip(), request.data.get("kind", "note")
+        if not body or len(body) > 2000 or kind not in NOTE_TYPES:
+            raise ValidationError("Give a body (up to 2000 characters) and a kind: note or call")
+        e = record(tenant_id=contact.tenant_id, module="core", type=NOTE_TYPES[kind], contact=contact,
+                   payload={"body": body}, actor_user_id=request.user.id)
+        return Response({"id": e.id, "module": e.module, "type": e.type, "payload": e.payload,
+                         "actor_user_id": e.actor_user_id, "occurred_at": e.occurred_at}, status=201)
+
     @action(detail=True, methods=["post"], verb="merge")
     def merge(self, request, pk=None):
         """Merge another contact (body: {"other": id}) into this one."""
@@ -191,6 +208,7 @@ class ContactViewSet(TenantViewSet):
         return Response(self.get_serializer(contact).data)
 
 
+NOTE_TYPES = {"note": "note_added", "call": "call_logged"}
 r.register("contacts", ContactViewSet, basename="contact")
 r.register("contact-identities", crud(m.ContactIdentity, "core.contact", filters=("contact", "kind")))
 r.register("addresses", crud(m.Address, "core.contact", filters=("contact", "kind")))

@@ -101,7 +101,7 @@ class OrderViewSet(TenantViewSet):
     perm = "sales.order"
     queryset = Order.objects.select_related("contact").prefetch_related("lines", "payments")
     serializer_class = OrderSerializer
-    filters = ("status", "payment_status", "channel", "contact", "register", "shift", "table")
+    filters = ("status", "payment_status", "channel", "contact", "register", "shift", "table", "ref_type", "ref_id")
     search = ("number", "contact__name", "contact__phone")
 
     def perform_destroy(self, order):

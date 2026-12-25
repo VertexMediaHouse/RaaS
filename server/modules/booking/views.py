@@ -7,7 +7,7 @@ from rest_framework.decorators import action, api_view
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from core.access import can
+from core.access import can, check_members
 from core.api import TenantViewSet, between, crud, day_param, router, serializer_for
 from core.contacts import find_or_create_contact, normalize_phone
 from core.models import Contact
@@ -17,7 +17,16 @@ from . import services
 from .models import Attendee, Availability, Resource, Service, Session, TimeOff
 
 r = router()
-r.register("resources", crud(Resource, "booking.resource", filters=("kind", "archived_at", "user_id"), ordering="name"))
+
+
+class ResourceSerializer(serializer_for(Resource)):
+    def validate_user_id(self, v):
+        check_members([v], "user_id")  # the staff member this resource is; notified of public bookings
+        return v
+
+
+r.register("resources", crud(Resource, "booking.resource", serializer=ResourceSerializer, filters=("kind", "archived_at", "user_id"),
+                             ordering="name"))
 r.register("services", crud(Service, "booking.service", filters=("item", "online_bookable"), ordering="created_at"))
 r.register("availability", crud(Availability, "booking.resource", filters=("resource", "weekday"), ordering="start_time"))
 r.register("time-off", crud(TimeOff, "booking.resource", filters=("resource",), ordering="starts_at"))
@@ -88,8 +97,10 @@ def slots(request):
 
 class AttendeeSerializer(serializer_for(Attendee, read_only=("status", "session"))):
     contact_name = serializers.CharField(source="contact.name", read_only=True)
+    contact_phone = serializers.CharField(source="contact.phone", read_only=True)
     starts_at = serializers.DateTimeField(source="session.starts_at", read_only=True)
     service = serializers.PrimaryKeyRelatedField(source="session.service", read_only=True)
+    resource = serializers.PrimaryKeyRelatedField(source="session.resource", read_only=True)  # the doctor's queue
 
 
 class BookInput(serializers.Serializer):
@@ -105,7 +116,7 @@ class BookInput(serializers.Serializer):
 
 class AttendeeViewSet(TenantViewSet):
     """Bookings. POST {contact, service, starts_at, resource?} books an appointment; POST {contact, session} joins a class.
-    POST {id}/confirm, check-in, complete, no-show, cancel. `?from=&to=` local days."""
+    POST {id}/confirm, check-in, start (with the doctor), complete, no-show, cancel. `?from=&to=` local days."""
 
     perm = "booking.booking"
     queryset = Attendee.objects.select_related("contact", "session")
@@ -139,6 +150,10 @@ class AttendeeViewSet(TenantViewSet):
     @action(detail=True, methods=["post"], verb="edit", url_path="check-in")
     def check_in(self, request, pk=None):
         return self._move(request, "checked_in")
+
+    @action(detail=True, methods=["post"], verb="edit")
+    def start(self, request, pk=None):
+        return self._move(request, "in_progress")
 
     @action(detail=True, methods=["post"], verb="edit")
     def complete(self, request, pk=None):

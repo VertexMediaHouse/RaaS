@@ -3,10 +3,13 @@ import {
   CalendarDays,
   CheckSquare,
   ClipboardList,
+  ClipboardCheck,
+  HeartPulse,
   IndianRupee,
   LayoutGrid,
   type LucideIcon,
   Megaphone,
+  MessageCircle,
   Settings,
   UserCheck,
   Users,
@@ -34,6 +37,10 @@ const Generated = {
   social: page(() => import('./pages/marketing/Social')),
   email: page(() => import('./pages/marketing/Email')),
   'ai-calls': page(() => import('./pages/marketing/AiCalls')),
+  ads: page(() => import('./pages/marketing/Ads')),
+  templates: page(() => import('./pages/marketing/Templates')),
+  audience: page(() => import('./pages/marketing/Audience')),
+  'ai-training': page(() => import('./pages/marketing/AiTraining')),
   sales: page(() => import('./pages/sales/Overview')),
   leads: page(() => import('./pages/sales/Leads')),
   meetings: page(() => import('./pages/sales/Meetings')),
@@ -54,6 +61,13 @@ const Generated = {
   settings: page(() => import('./pages/settings/Integrations')),
   team: page(() => import('./pages/settings/Team')),
   mobile: page(() => import('./pages/mobile/Preview')),
+  // Clinics (docs/plans/2026-12-23-clinics.md): the same modules, the clinic's words and screens.
+  clinic: page(() => import('./pages/clinic/Home')),
+  'clinic/today': page(() => import('./pages/clinic/Today')),
+  'clinic/bookings': page(() => import('./pages/clinic/Bookings')),
+  'clinic/leads': page(() => import('./pages/clinic/Leads')),
+  'clinic/messages': page(() => import('./pages/clinic/Messages')),
+  'clinic/doctors': page(() => import('./pages/clinic/Doctors')),
 };
 
 /** Hash route -> page. `q` is the ?q= search from the top bar. */
@@ -68,11 +82,14 @@ export const ROUTES: Record<string, ComponentType<{ q: string }>> = {
   google: GooglePage,
   pipeline: Pipeline,
   contacts: ({ q }) => <Contacts initialQuery={q} />,
+  'clinic/patients': lazy(() => import('./pages/clinic/Patients')),
   ...Generated,
 };
 
-export type NavItem = { label: string; to: string; badge?: string; also?: string[] };
-export type NavGroup = { label: string; icon: LucideIcon; badge?: string; items: NavItem[] };
+/** Sidebar counts, read live by the shell from marketing/summary. */
+export type Badge = 'approvals' | 'needs_you' | 'reviews';
+export type NavItem = { label: string; to: string; badge?: Badge; also?: string[] };
+export type NavGroup = { label: string; icon: LucideIcon; badge?: Badge; items: NavItem[] };
 
 // Sidebar, as in the designs. `also`: routes that keep the item highlighted.
 export const NAV: NavGroup[] = [
@@ -81,18 +98,22 @@ export const NAV: NavGroup[] = [
     { label: 'Monthly report', to: 'monthly-report' },
     { label: 'Module map', to: 'modules' },
   ] },
-  { label: 'Marketing', icon: Megaphone, badge: '6', items: [
-    { label: 'Overview', to: 'marketing' },
-    { label: 'WhatsApp', to: 'whatsapp', badge: '2', also: ['whatsapp/new', 'inbox'] },
+  { label: 'Marketing', icon: Megaphone, badge: 'approvals', items: [
+    { label: 'Overview', to: 'marketing', badge: 'approvals' },
+    { label: 'WhatsApp', to: 'whatsapp', badge: 'needs_you', also: ['whatsapp/new', 'inbox'] },
     { label: 'Website', to: 'website', also: ['website-create', 'website-edit', 'website-forms', 'website-domain'] },
     { label: 'Social media', to: 'social' },
-    { label: 'Google', to: 'google', badge: '1' },
+    { label: 'Google', to: 'google', badge: 'reviews' },
+    { label: 'Ads', to: 'ads' },
     { label: 'Email', to: 'email' },
     { label: 'AI calls', to: 'ai-calls' },
+    { label: 'AI training', to: 'ai-training' },
+    { label: 'Audience', to: 'audience' },
+    { label: 'Templates', to: 'templates' },
   ] },
   { label: 'Sales', icon: Users, items: [
     { label: 'Overview', to: 'sales' },
-    { label: 'Leads', to: 'leads', badge: '286' },
+    { label: 'Leads', to: 'leads' },
     { label: 'Pipeline', to: 'pipeline' },
     { label: 'Contacts', to: 'contacts' },
     { label: 'Meetings', to: 'meetings' },
@@ -109,10 +130,10 @@ export const NAV: NavGroup[] = [
   { label: 'Accounts', icon: IndianRupee, items: [
     { label: 'Overview', to: 'accounts' },
     { label: 'Invoices', to: 'invoices' },
-    { label: 'CA review', to: 'ca-review', badge: '4' },
+    { label: 'CA review', to: 'ca-review' },
   ] },
   { label: 'Inventory', icon: Boxes, items: [
-    { label: 'Stock', to: 'inventory', badge: '6' },
+    { label: 'Stock', to: 'inventory' },
     { label: 'Purchase orders', to: 'purchase-orders' },
   ] },
   { label: 'Events', icon: CalendarDays, items: [{ label: 'Events', to: 'events' }] },
@@ -122,3 +143,37 @@ export const NAV: NavGroup[] = [
     { label: 'Team and roles', to: 'team' },
   ] },
 ];
+
+// Clinics: no review requests, offers, projects, events, requirements or stock (board, "Clinics: how it works").
+export const CLINIC_NAV: NavGroup[] = [
+  { label: 'Home', icon: LayoutGrid, items: [{ label: 'Home', to: 'clinic' }] },
+  { label: 'Today', icon: ClipboardCheck, items: [{ label: 'Today', to: 'clinic/today' }] },
+  { label: 'Bookings', icon: CalendarDays, items: [{ label: 'Bookings', to: 'clinic/bookings' }] },
+  { label: 'Patients', icon: HeartPulse, items: [{ label: 'Patients', to: 'clinic/patients', also: ['contacts'] }] },
+  { label: 'Leads', icon: Users, items: [{ label: 'Leads', to: 'clinic/leads' }] },
+  { label: 'Messages', icon: MessageCircle, items: [{ label: 'Messages', to: 'clinic/messages', also: ['inbox'] }] },
+  { label: 'Marketing', icon: Megaphone, badge: 'approvals', items: [
+    { label: 'Overview', to: 'marketing', badge: 'approvals' },
+    { label: 'WhatsApp', to: 'whatsapp', badge: 'needs_you', also: ['whatsapp/new'] },
+    { label: 'Google', to: 'google', badge: 'reviews' },
+    { label: 'Social media', to: 'social' },
+    { label: 'Ads', to: 'ads' },
+    { label: 'AI calls', to: 'ai-calls' },
+    { label: 'AI training', to: 'ai-training' },
+    { label: 'Audience', to: 'audience' },
+    { label: 'Templates', to: 'templates' },
+  ] },
+  { label: 'Accounts', icon: IndianRupee, items: [
+    { label: 'Overview', to: 'accounts' },
+    { label: 'Invoices', to: 'invoices' },
+    { label: 'CA review', to: 'ca-review' },
+  ] },
+  { label: 'Settings', icon: Settings, items: [
+    { label: 'Doctors and timings', to: 'clinic/doctors' },
+    { label: 'Staff and roles', to: 'team' },
+    { label: 'Integrations', to: 'settings' },
+  ] },
+];
+
+export const isClinic = (industry?: string) => industry === 'clinic';
+export const navFor = (industry?: string) => (isClinic(industry) ? CLINIC_NAV : NAV);

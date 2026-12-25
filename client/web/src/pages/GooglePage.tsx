@@ -1,7 +1,9 @@
 import { ArrowRight, Camera, Check, ExternalLink, Globe, Phone, RefreshCw, Star, Unplug, Zap } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, isOfflineDemo } from '../api';
-import { type Lang, LangToggle, PageHeader, RaasMark, ToggleSwitch } from '../ui';
+import { CustomerLang, PageHeader, RaasMark, ToggleSwitch } from '../ui';
+import GoogleHealth from './GoogleHealth';
+import GoogleProfile from './GoogleProfile';
 
 type AutopilotState = { reviews: boolean; posts: boolean; ads: boolean; profile: boolean };
 
@@ -12,12 +14,15 @@ type GoogleStatus = {
   email: string;
   gbp_accounts: { name: string; accountName?: string }[];
   gbp_locations: { name: string; title?: string }[];
+  gbp_error?: string;
   selected_gbp_location: string;
-  ads_customers: string[];
   selected_ads_customer_id: string;
+  selected_ads_customer_name: string;
   monthly_budget_inr: number;
   autopilot: AutopilotState;
 };
+
+type AdsAccounts = { accounts: { id: string; name: string }[]; error: string };
 
 type GoogleAnalytics = {
   source: 'live' | 'disconnected';
@@ -28,17 +33,39 @@ type GoogleAnalytics = {
     impressions_search: number;
     impressions_maps: number;
   } | null;
-  reviews?: { name: string; reviewer: string; rating: string; comment: string; reply: string }[];
+  profile?: {
+    title: string;
+    category: string;
+    phone: string;
+    address: string;
+    website: string;
+    hours: string;
+    open_status: string;
+    maps_uri: string;
+    review_uri: string;
+  } | null;
+  reviews?: { name: string; reviewer: string; rating: string; comment: string; reply: string; create_time: string }[];
+  review_count?: number;
+  average_rating?: number | null;
   ads_summary?: {
     impressions: number;
     clicks: number;
     spend_inr: number;
     enquiries: number;
     cost_per_enquiry: number;
-    campaigns: { id: string; name: string; status: string; impressions: number; clicks: number; spend_inr: number; conversions: number }[];
+    campaigns: { id: string; name: string; status: string; daily_budget_inr?: number; impressions: number; clicks: number; spend_inr: number; conversions: number }[];
   } | null;
   errors?: string[];
 };
+
+const adsLabel = (a: { id: string; name: string }) => {
+  const id = a.id.replace(/^(\d{3})(\d{3})(\d{4})$/, '$1-$2-$3'); // as Google Ads shows it
+  return a.name ? `${a.name} (${id})` : id;
+};
+
+// Sample data, shown only while no Google account is connected.
+const DEMO_REVIEW = { name: '', reviewer: 'Ramesh K', stars: 2, when: '1 hour ago', comment: 'Products are good but delivery was 3 days late. Nobody informed me.' };
+const DEMO_REPLY = 'Sorry, Ramesh. You should have heard from us before the delay. Mehul from our team will call you today to make it right.';
 
 const AGENT_WEEK = [
   { title: 'Replied to 12 good reviews', sub: 'Within an hour of each review' },
@@ -57,19 +84,21 @@ const GOOGLE_LEADS = [
   { who: 'Pooja Nair', when: '16 Dec', how: 'WhatsApp', about: 'Branded flasks · 200', to: 'AI agent' },
 ];
 
+const STARS: Record<string, number> = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 }; // as the reviews API names them
+const rupees = (n: number | null | undefined) => (n == null ? '—' : `₹${n.toLocaleString('en-IN')}`);
+
 export default function GooglePage() {
-  const [lang, setLang] = useState<Lang>('English');
-  const [setupMode, setSetupMode] = useState(false);
+  const [setupMode, setSetupMode] = useState(() => location.hash.includes('connected=1')); // back from Google: pick the accounts next
   const [status, setStatus] = useState<GoogleStatus | null>(null);
+  const [ads, setAds] = useState<AdsAccounts | null>(null); // null while loading
   const [analytics, setAnalytics] = useState<GoogleAnalytics | null>(null);
   const [toggles, setToggles] = useState<AutopilotState>({ reviews: true, posts: true, ads: true, profile: true });
   const [budget, setBudget] = useState(15000);
   const [editingBudget, setEditingBudget] = useState(false);
   const [reviewPosted, setReviewPosted] = useState(false);
-  const [replyDraft, setReplyDraft] = useState(
-    'Sorry, Ramesh. You should have heard from us before the delay. Mehul from our team will call you today to make it right.',
-  );
+  const [draft, setDraft] = useState<string | null>(null); // null until edited
   const [notice, setNotice] = useState<string | null>(null);
+  const [editProfile, setEditProfile] = useState(false);
 
   const loadGoogle = useCallback(async () => {
     if (isOfflineDemo()) return;
@@ -79,13 +108,14 @@ export default function GooglePage() {
       setToggles(s.autopilot);
       setBudget(s.monthly_budget_inr || 15000);
       if (s.connected) {
-        const a = await api<GoogleAnalytics>('/marketing/google/analytics?days=30');
-        setAnalytics(a);
+        setAnalytics(
+          await api<GoogleAnalytics>('/marketing/google/analytics?days=30').catch((e: Error) => ({ source: 'live' as const, errors: [e.message] })),
+        );
       } else {
         setAnalytics(null);
       }
-    } catch {
-      // Fall back gracefully to preview mode if backend is unavailable.
+    } catch (e) {
+      setNotice((e as Error).message);
     }
   }, []);
 
@@ -93,10 +123,19 @@ export default function GooglePage() {
     loadGoogle();
   }, [loadGoogle]);
 
+  const connected = !!status?.connected;
+  useEffect(() => {
+    if (!setupMode || !connected) return;
+    setAds(null);
+    api<AdsAccounts>('/marketing/google/ads-accounts')
+      .then(setAds)
+      .catch((e: Error) => setAds({ accounts: [], error: e.message }));
+  }, [setupMode, connected]);
+
   const connectGoogle = async () => {
     setNotice(null);
     if (isOfflineDemo()) {
-      setNotice('Start the Django API server and set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_ADS_DEVELOPER_TOKEN in .env to launch live Google OAuth.');
+      setNotice('Start the Django API server and set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env to launch live Google OAuth.');
       return;
     }
     try {
@@ -111,14 +150,21 @@ export default function GooglePage() {
     }
   };
 
+  useEffect(() => {
+    // From signup step 3: go straight to Google's consent screen instead of the sample page.
+    if (location.hash.includes('connect=1')) connectGoogle();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const saveConfig = async (patch: Record<string, unknown>) => {
     if (isOfflineDemo() || !status?.connected) return;
+    setNotice(null);
     try {
       await api('/marketing/google/config', { method: 'POST', body: patch });
-      await loadGoogle();
     } catch (e) {
       setNotice((e as Error).message);
     }
+    await loadGoogle();
   };
 
   const updateToggle = (key: keyof AutopilotState, val: boolean) => {
@@ -135,28 +181,40 @@ export default function GooglePage() {
   };
 
   const postReviewReply = async () => {
-    const liveReview = analytics?.reviews?.find((r) => !r.reply);
-    if (!isOfflineDemo() && status?.connected && liveReview?.name) {
-      try {
-        await api('/marketing/google/reviews/reply', {
-          method: 'POST',
-          body: { review_name: liveReview.name, comment: replyDraft },
-        });
-      } catch (e) {
-        setNotice((e as Error).message);
-        return;
-      }
+    if (demo) return setReviewPosted(true);
+    if (!review) return;
+    try {
+      await api('/marketing/google/reviews/reply', { method: 'POST', body: { review_name: review.name, comment: reply.trim() } });
+    } catch (e) {
+      return setNotice((e as Error).message);
     }
-    setReviewPosted(true);
+    setDraft(null);
+    await loadGoogle(); // brings the next review without a reply
   };
 
-  const isLive = analytics?.source === 'live';
+  // Connected shows only what Google returned; not connected shows only sample data. Neither until we know which.
+  const demo = isOfflineDemo() || status?.connected === false;
+  const ready = demo || !!analytics;
   const liveAds = analytics?.ads_summary;
   const liveGbp = analytics?.gbp_performance;
-  const enquiries = liveAds?.enquiries ?? (liveGbp ? liveGbp.call_clicks + liveGbp.website_clicks : 52);
-  const spendInr = liveAds?.spend_inr ?? 6400;
-  const cpeInr = liveAds?.cost_per_enquiry ?? 123;
-  const liveReview = analytics?.reviews?.find((r) => !r.reply);
+  const enquiries = demo ? 52 : (liveAds?.enquiries ?? (liveGbp ? liveGbp.call_clicks + liveGbp.website_clicks : null));
+  const spendInr = demo ? 6400 : liveAds?.spend_inr;
+  const cpeInr = demo ? 123 : liveAds?.cost_per_enquiry || null; // 0 means no enquiries to divide by
+  const waiting = analytics?.reviews?.find((r) => !r.reply);
+  const review = demo
+    ? DEMO_REVIEW
+    : waiting && {
+        ...waiting,
+        stars: STARS[waiting.rating] ?? 0,
+        when: waiting.create_time && new Date(waiting.create_time).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }),
+      };
+  const reply = draft ?? (demo ? DEMO_REPLY : '');
+  const profile = demo ? null : analytics?.profile;
+  const reviewCount = analytics?.review_count ?? 0;
+
+  // Keep the saved account in the list while the list loads, or if Google no longer returns it.
+  const savedAds = { id: status?.selected_ads_customer_id ?? '', name: status?.selected_ads_customer_name ?? '' };
+  const adsOptions = !savedAds.id || ads?.accounts.some((a) => a.id === savedAds.id) ? (ads?.accounts ?? []) : [savedAds, ...(ads?.accounts ?? [])];
 
   if (setupMode) {
     return (
@@ -166,7 +224,7 @@ export default function GooglePage() {
           title="Google"
           sub="3 steps, about 5 minutes. After this you don't need to open this screen again."
         >
-          <LangToggle value={lang} onChange={setLang} />
+          <CustomerLang />
         </PageHeader>
 
         <div className="max-w-3xl space-y-4 px-6 lg:px-8">
@@ -184,7 +242,7 @@ export default function GooglePage() {
                   <h2 className="text-[15px] font-semibold text-ink">Connect Google</h2>
                   <p className="text-xs text-ink-soft">
                     {status?.connected
-                      ? `Signed in as ${status.email} · Profile and Ads connected`
+                      ? `Signed in as ${status.email} · ${status.selected_ads_customer_id ? 'Ads account chosen' : 'Choose your Ads account below'}`
                       : 'Connect Google Business Profile Manager & Google Ads API for this workspace'}
                   </p>
                 </div>
@@ -227,19 +285,25 @@ export default function GooglePage() {
                       <option key={loc.name} value={loc.name}>{loc.title || loc.name}</option>
                     ))}
                   </select>
+                  {status.gbp_error && <span role="alert" className="mt-1 block text-coral">{status.gbp_error}</span>}
                 </label>
                 <label className="block text-xs">
-                  <span className="font-medium text-ink-soft">Google Ads Customer ID</span>
+                  <span className="font-medium text-ink-soft">Google Ads account</span>
                   <select
                     value={status.selected_ads_customer_id}
-                    onChange={(e) => saveConfig({ selected_ads_customer_id: e.target.value })}
+                    disabled={!ads}
+                    onChange={(e) => {
+                      setStatus({ ...status, selected_ads_customer_id: e.target.value });
+                      saveConfig({ selected_ads_customer_id: e.target.value });
+                    }}
                     className="mt-1 w-full rounded-[8px] border border-line bg-paper px-3 py-2 text-xs text-ink"
                   >
-                    <option value="">Select Ads account…</option>
-                    {status.ads_customers.map((cid) => (
-                      <option key={cid} value={cid}>{cid}</option>
+                    <option value="">{!ads ? 'Loading Ads accounts…' : ads.accounts.length ? 'Select Ads account…' : 'No Ads account found'}</option>
+                    {adsOptions.map((a) => (
+                      <option key={a.id} value={a.id}>{adsLabel(a)}</option>
                     ))}
                   </select>
+                  {ads?.error && <span role="alert" className="mt-1 block text-coral">{ads.error}</span>}
                 </label>
               </div>
             )}
@@ -268,7 +332,7 @@ export default function GooglePage() {
                   </div>
                 ) : (
                   <p className="text-xs text-ink-soft">
-                    <b className="text-ink">₹{budget.toLocaleString('en-IN')} a month</b> · Ahmedabad and Gandhinagar · paid from your card straight to Google
+                    <b className="text-ink">₹{budget.toLocaleString('en-IN')} a month</b>{demo && ' · Ahmedabad and Gandhinagar'} · paid from your card straight to Google
                   </p>
                 )}
               </div>
@@ -295,7 +359,7 @@ export default function GooglePage() {
 
             <div className="mt-4 divide-y divide-line">
               {[
-                { key: 'reviews' as const, title: 'Reply to reviews', sub: 'Good reviews on its own, bad ones after you check' },
+                { key: 'reviews' as const, title: 'Reply to reviews', sub: 'Good reviews on its own, bad ones after you check. Asks customers for a review after a visit' },
                 { key: 'posts' as const, title: 'Post on Google', sub: '2 posts a week from your products and offers' },
                 { key: 'ads' as const, title: 'Run ads', sub: `Inside ₹${budget.toLocaleString('en-IN')} a month` },
                 { key: 'profile' as const, title: 'Keep profile correct', sub: 'Hours, photos and details' },
@@ -345,14 +409,14 @@ export default function GooglePage() {
         title="Google"
         sub="Your Google agent gets you enquiries from Google Search and Maps. You only step in when it asks."
       >
-        <LangToggle value={lang} onChange={setLang} />
+        <CustomerLang />
         <button
           type="button"
           onClick={loadGoogle}
           className="inline-flex items-center gap-1.5 rounded-[10px] border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-paper"
           title="Sync Google Analytics"
         >
-          <RefreshCw className="size-3.5" /> {isLive ? 'Live API' : 'Sync'}
+          <RefreshCw className="size-3.5" /> Sync
         </button>
         <button
           type="button"
@@ -370,96 +434,174 @@ export default function GooglePage() {
         {notice && (
           <div className="rounded-[12px] border border-coral/30 bg-coral-soft px-4 py-3 text-xs text-ink">{notice}</div>
         )}
+        {!!analytics?.errors?.length && (
+          <div role="alert" className="space-y-1 rounded-[12px] border border-coral/30 bg-coral-soft px-4 py-3 text-xs text-ink">
+            {analytics.errors.map((e) => <p key={e}>{e}</p>)}
+          </div>
+        )}
+        {demo && !isOfflineDemo() && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-coral/30 bg-coral-soft px-4 py-3 text-xs text-ink">
+            <p>
+              <span className="font-semibold">You're seeing sample data.</span> Signing in with Google doesn't share your Business
+              Profile. Connect it to see your real reviews and numbers.
+            </p>
+            <button type="button" onClick={connectGoogle} className="inline-flex items-center gap-1.5 rounded-[10px] bg-ink px-4 py-2 font-medium text-white hover:bg-ink/90">
+              <ExternalLink className="size-3.5" /> Connect Google Business
+            </button>
+          </div>
+        )}
+        {!ready && !notice && <p role="status" className="text-xs text-ink-soft">Loading your Google account…</p>}
 
+        {ready && (<>
         <section className="rounded-[16px] bg-ink p-6 text-white md:p-7">
           <p className="inline-flex items-center gap-2 text-xs font-medium text-white/60">
-            <RaasMark size={12} /> Your Google, last 30 days {isLive ? '· Live data' : '· Preview'}
+            <RaasMark size={12} /> Your Google, last 30 days {demo ? '· Sample data' : `· ${status?.email}`}
           </p>
           <div className="mt-3 grid gap-6 lg:grid-cols-[1.4fr_1fr] lg:items-center">
             <div>
               <h2 className="text-[22px] leading-snug font-semibold tracking-tight md:text-[26px]">
-                Google brought you <span className="text-coral">{enquiries} enquiries</span> this month. Your agent handled everything else.
+                {enquiries == null ? (
+                  'Connected. Google has not sent any numbers yet.'
+                ) : (
+                  <>Google brought you <span className="text-coral">{enquiries} enquiries</span> this month.{demo && ' Your agent handled everything else.'}</>
+                )}
               </h2>
               <p className="mt-2.5 text-xs leading-relaxed text-white/65">
                 {liveGbp
                   ? `${liveGbp.call_clicks} calls, ${liveGbp.website_clicks} website clicks, ${liveGbp.direction_requests} direction requests from Google Business Profile.`
-                  : '31 people called, 9 sent a WhatsApp, 12 filled a form. All of them are already in Sales.'}
+                  : demo
+                    ? '31 people called, 9 sent a WhatsApp, 12 filled a form. All of them are already in Sales.'
+                    : 'No calls, clicks or directions from Google Business Profile yet.'}
               </p>
             </div>
             <div className="grid grid-cols-3 gap-4 border-t border-white/10 pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6">
               <div>
-                <p className="num text-[24px] font-semibold">{enquiries}</p>
+                <p className="num text-[24px] font-semibold">{enquiries ?? '—'}</p>
                 <p className="mt-1 text-[11px] text-white/60">enquiries</p>
-                <p className="text-[11px] text-white/40">{liveAds ? `${liveAds.clicks} ad clicks` : '↑ 14 vs Nov'}</p>
+                <p className="text-[11px] text-white/40">{demo ? '↑ 14 vs Nov' : liveAds && `${liveAds.clicks} ad clicks`}</p>
               </div>
               <div>
-                <p className="num text-[24px] font-semibold">₹{spendInr.toLocaleString('en-IN')}</p>
+                <p className="num text-[24px] font-semibold">{rupees(spendInr)}</p>
                 <p className="mt-1 text-[11px] text-white/60">spent</p>
                 <p className="text-[11px] text-white/40">of ₹{budget.toLocaleString('en-IN')} this month</p>
               </div>
               <div>
-                <p className="num text-[24px] font-semibold">₹{cpeInr.toLocaleString('en-IN')}</p>
+                <p className="num text-[24px] font-semibold">{rupees(cpeInr)}</p>
                 <p className="mt-1 text-[11px] text-white/60">per enquiry</p>
               </div>
             </div>
           </div>
         </section>
 
+        {profile && (
+          <section className="panel p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-[15px] font-semibold text-ink">{profile.title}</h2>
+                <p className="text-xs text-ink-soft">
+                  {[
+                    profile.category,
+                    profile.open_status,
+                    reviewCount ? `★ ${analytics?.average_rating ?? '—'} from ${reviewCount} reviews` : 'No reviews yet',
+                  ].filter(Boolean).join(' · ')}
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <button type="button" onClick={() => setEditProfile(true)} className="rounded-[8px] border border-line px-2.5 py-1 text-xs font-medium text-ink hover:bg-paper">
+                  Edit profile
+                </button>
+                {profile.maps_uri && (
+                  <a href={profile.maps_uri} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-ink hover:underline">
+                    See on Google Maps <ExternalLink className="size-3" />
+                  </a>
+                )}
+              </div>
+            </div>
+            {editProfile && <GoogleProfile onClose={() => { setEditProfile(false); loadGoogle(); }} />}
+            <dl className="mt-4 grid gap-3 text-[13px] sm:grid-cols-2">
+              {[
+                ['Phone', profile.phone],
+                ['Website', profile.website],
+                ['Address', profile.address],
+                ['Hours', profile.hours],
+              ].map(([label, value]) => (
+                <div key={label}>
+                  <dt className="text-xs text-ink-soft">{label}</dt>
+                  <dd className={value ? 'text-ink' : 'text-ink-faint'}>{value || 'Not on Google'}</dd>
+                </div>
+              ))}
+            </dl>
+            {profile.review_uri && (
+              <p className="mt-4 text-xs text-ink-soft">
+                Send customers your <a href={profile.review_uri} target="_blank" rel="noreferrer" className="font-medium text-ink underline">review link</a> to ask for a review.
+              </p>
+            )}
+          </section>
+        )}
+        {!demo && status?.connected && <GoogleHealth phone={profile?.phone ?? ''} />}
+
         <div className="grid gap-5 xl:grid-cols-2">
           <section className="rounded-[14px] border-2 border-ink bg-surface p-5">
             <div className="flex items-center justify-between">
               <h2 className="text-[15px] font-semibold text-ink">
-                Needs you · <span className="text-coral">{reviewPosted ? 0 : 1}</span>
+                Needs you · <span className="text-coral">{review && !reviewPosted ? 1 : 0}</span>
               </h2>
-              <span className="text-xs text-ink-soft">About 30 seconds</span>
+              {review && <span className="text-xs text-ink-soft">About 30 seconds</span>}
             </div>
-            <div className="mt-4">
+            {!review && (
+              <p className="mt-4 text-[13px] text-ink-soft">
+                {demo || reviewCount ? 'No reviews are waiting for a reply.' : 'No reviews on Google yet.'}
+              </p>
+            )}
+            {review && <div className="mt-4">
               <div className="flex items-center gap-3">
                 <span className="grid size-9 place-items-center rounded-full bg-paper text-xs font-semibold text-ink">
-                  {(liveReview?.reviewer ?? 'RK').slice(0, 2).toUpperCase()}
+                  {review.reviewer.slice(0, 2).toUpperCase()}
                 </span>
                 <div>
                   <p className="text-[13px] font-semibold text-ink">
-                    {liveReview ? `${liveReview.reviewer} left a ${liveReview.rating} review` : 'Ramesh K left a 2-star review'}
+                    {review.reviewer} left a {review.stars}-star review
                   </p>
-                  <p className="text-xs text-marigold">★★☆☆☆ <span className="text-ink-soft">· 1 hour ago</span></p>
+                  <p className="text-xs text-marigold">{'★'.repeat(review.stars).padEnd(5, '☆')} <span className="text-ink-soft">· {review.when}</span></p>
                 </div>
               </div>
-              <p className="mt-3 text-[13px] italic text-ink">
-                “{liveReview?.comment || 'Products are good but delivery was 3 days late. Nobody informed me.'}”
-              </p>
+              {review.comment && <p className="mt-3 text-[13px] italic text-ink">“{review.comment}”</p>}
               <div className="mt-3 rounded-[10px] bg-paper p-3.5">
                 <p className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-soft">
-                  <RaasMark size={10} /> Reply ready
+                  <RaasMark size={10} /> {demo ? 'Reply ready' : 'Your reply'}
                 </p>
                 <textarea
                   rows={2}
-                  value={replyDraft}
-                  onChange={(e) => setReplyDraft(e.target.value)}
+                  aria-label="Reply"
+                  placeholder="Write a reply. Everyone on Google can see it."
+                  value={reply}
+                  onChange={(e) => setDraft(e.target.value)}
                   className="mt-1 w-full resize-none bg-transparent text-[13px] leading-relaxed text-ink focus:outline-none"
                 />
               </div>
-              <p className="mt-3 text-xs text-ink-soft">Your agent also made a task for Mehul to call him today.</p>
+              {demo && <p className="mt-3 text-xs text-ink-soft">Your agent also made a task for Mehul to call him today.</p>}
               <div className="mt-4 flex items-center gap-2">
                 <button
                   type="button"
                   onClick={postReviewReply}
-                  className={`inline-flex items-center gap-1.5 rounded-[10px] px-4 py-2 text-xs font-medium text-white ${
+                  disabled={!reply.trim()}
+                  className={`disabled:opacity-50 inline-flex items-center gap-1.5 rounded-[10px] px-4 py-2 text-xs font-medium text-white ${
                     reviewPosted ? 'bg-success' : 'bg-ink hover:bg-ink/90'
                   }`}
                 >
                   <Check className="size-3.5" /> {reviewPosted ? 'Reply posted' : 'Post reply'}
                 </button>
               </div>
-            </div>
+            </div>}
           </section>
 
           <section className="panel p-5">
             <div className="flex items-center justify-between">
               <h2 className="text-[15px] font-semibold text-ink">What your agent did this week</h2>
-              <span className="text-xs text-ink-soft">15–18 Dec</span>
+              {demo && <span className="text-xs text-ink-soft">15–18 Dec</span>}
             </div>
-            <ul className="mt-3 divide-y divide-line">
+            {!demo && <p className="mt-4 text-[13px] text-ink-soft">Nothing yet.</p>}
+            {demo && <ul className="mt-3 divide-y divide-line">
               {AGENT_WEEK.map((w) => (
                 <li key={w.title} className="flex items-start gap-3 py-2.5 last:pb-0">
                   <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-success-soft text-success">
@@ -471,7 +613,7 @@ export default function GooglePage() {
                   </div>
                 </li>
               ))}
-            </ul>
+            </ul>}
           </section>
         </div>
 
@@ -479,17 +621,29 @@ export default function GooglePage() {
           <section className="panel p-5">
             <div className="flex items-center justify-between">
               <h2 className="text-[15px] font-semibold text-ink">
-                {liveAds?.campaigns?.length ? 'Google Ads campaigns' : 'People who contacted you from Google'}
+                {demo ? 'People who contacted you from Google' : 'Google Ads campaigns'}
               </h2>
-              <a href="#/leads" className="inline-flex items-center gap-1 text-xs font-medium text-ink hover:underline">
-                All in Sales <ArrowRight className="size-3" />
-              </a>
+              <span className="flex items-center gap-3">
+                <a href="#/ads" className="inline-flex items-center gap-1 text-xs font-medium text-ink hover:underline">
+                  Create or manage ads <ArrowRight className="size-3" />
+                </a>
+                <a href="#/leads" className="inline-flex items-center gap-1 text-xs font-medium text-ink hover:underline">
+                  All in Sales <ArrowRight className="size-3" />
+                </a>
+              </span>
             </div>
-            {liveAds?.campaigns?.length ? (
+            {!demo && !liveAds?.campaigns.length ? (
+              <p className="mt-4 text-[13px] text-ink-soft">
+                {status?.selected_ads_customer_id ? 'No campaigns ran in the last 30 days, or Google did not send them.' : (
+                  <button type="button" onClick={() => setSetupMode(true)} className="font-medium text-ink underline">Choose your Ads account</button>
+                )}
+              </p>
+            ) : liveAds?.campaigns.length ? (
               <table className="mt-4 w-full text-left text-[13px]">
                 <thead className="border-b border-line text-xs text-ink-soft">
                   <tr>
                     <th className="py-2.5 font-medium">Campaign</th>
+                    <th className="py-2.5 text-right font-medium">Budget</th>
                     <th className="py-2.5 text-right font-medium">Clicks</th>
                     <th className="py-2.5 text-right font-medium">Spend</th>
                     <th className="py-2.5 text-right font-medium">Enquiries</th>
@@ -498,7 +652,11 @@ export default function GooglePage() {
                 <tbody className="divide-y divide-line">
                   {liveAds.campaigns.map((c) => (
                     <tr key={c.id}>
-                      <td className="py-3 font-medium text-ink">{c.name}</td>
+                      <td className="py-3">
+                        <p className="font-medium text-ink">{c.name}</p>
+                        <p className="text-xs text-ink-soft">{c.status.charAt(0) + c.status.slice(1).toLowerCase()}</p>
+                      </td>
+                      <td className="num py-3 text-right text-ink">{c.daily_budget_inr ? `₹${c.daily_budget_inr.toLocaleString('en-IN')}/day` : '—'}</td>
                       <td className="num py-3 text-right text-ink">{c.clicks}</td>
                       <td className="num py-3 text-right text-ink">₹{c.spend_inr.toLocaleString('en-IN')}</td>
                       <td className="num py-3 text-right text-ink">{c.conversions}</td>
@@ -544,7 +702,7 @@ export default function GooglePage() {
                   <Star className="mt-0.5 size-4 shrink-0 text-ink-faint" aria-hidden />
                   <div>
                     <p className="text-[13px] font-medium text-ink">Reviews</p>
-                    <p className="text-xs text-ink-soft">Replies to 4 and 5-star reviews on its own. Asks you before replying to 1 to 3 stars.</p>
+                    <p className="text-xs text-ink-soft">Replies to 4 and 5-star reviews on its own. Asks you before replying to 1 to 3 stars. After a finished booking, sends the customer your review link on WhatsApp: once in 90 days, only to those who agreed to messages.</p>
                   </div>
                 </div>
                 <ToggleSwitch checked={toggles.reviews} onChange={(v) => updateToggle('reviews', v)} label="Reviews" />
@@ -592,6 +750,7 @@ export default function GooglePage() {
             </div>
           </section>
         </div>
+        </>)}
       </div>
     </div>
   );

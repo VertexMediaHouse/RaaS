@@ -3,14 +3,17 @@
 import uuid
 
 import pytest
+from django.db import transaction
+from rest_framework.test import APIClient, APIRequestFactory
 
 from core import approvals
 from core.models import (ApprovalRule, Connection, Contact, IndustryTemplate, Membership, Notification, Role,
                          TimelineEvent)
 from core.secrets import seal
 from core.tenancy import tenant_context
+from core.views import dev_token
 
-from .conftest import client_for
+from .conftest import client_for, set_role
 
 
 def results(resp):
@@ -36,7 +39,7 @@ def test_signup_creates_owner_and_applies_template():
     assert resp.status_code == 201, resp.content
     tid = resp.json()["id"]
     me = client_for(user).get("/api/me").json()
-    assert me["tenants"] == [{"id": tid, "name": "Garage", "role": "owner"}]
+    assert me["tenants"] == [{"id": tid, "name": "Garage", "city": "", "industry": "test-garage", "role": "owner", "display_name": ""}]
 
     class T:
         id = tid
@@ -48,6 +51,33 @@ def test_signup_creates_owner_and_applies_template():
                   format="json").status_code == 201
     with tenant_context(tid):
         assert TimelineEvent.objects.filter(type="tenant_created").count() == 1
+
+
+@pytest.mark.django_db
+def test_register_with_a_phone(settings):
+    """Code -> token -> no business yet -> sign up -> the business opens with the owner's name and verified phone."""
+    settings.DEV_AUTH = True
+    set_role("raas_app")
+    c = APIClient()
+
+    def token(**body):
+        with transaction.atomic():  # called directly (its URL exists only with DEV_AUTH), so no request transaction
+            return dev_token(APIRequestFactory().post("/api/dev/token", body, format="json"))
+
+    assert token(phone="98250 12345", code="000000").status_code == 400
+    assert token(phone="abc", code="123456").status_code == 400
+    c.credentials(HTTP_AUTHORIZATION=f"Bearer {token(phone='98250 12345', code='123456').data['access_token']}")
+    me = c.get("/api/me").json()
+    assert (me["phone"], me["tenants"]) == ("+919825012345", [])
+    body = {"name": "Nova Enterprises", "owner_name": " Rakesh Patel ", "industry": "retail", "city": "Ahmedabad"}
+    assert c.post("/api/tenants", {**body, "languages": ["xx"]}, format="json").status_code == 400
+    made = c.post("/api/tenants", {**body, "languages": ["gu", "hi"]}, format="json")
+    assert made.status_code == 201 and made.json()["languages"] == ["gu", "hi"]
+    assert c.get("/api/me").json()["tenants"] == [
+        {"id": made.json()["id"], "name": "Nova Enterprises", "city": "Ahmedabad", "industry": "retail", "role": "owner",
+         "display_name": "Rakesh Patel"}]
+    with tenant_context(made.json()["id"]):
+        assert Membership.objects.get().phone == "+919825012345"
 
 
 def test_members_keep_one_owner_and_only_owner_grants_owner(two_tenants):
@@ -92,6 +122,19 @@ def test_contact_merge_moves_history(two_tenants):
     assert c.get(f"/api/contacts/{lose['id']}").status_code == 404
     assert [e["type"] for e in c.get(f"/api/contacts/{win['id']}/timeline").json()] == ["contact_merged", "visit"]
     assert c.post("/api/contacts", {"name": "Again", "email": "asha@example.com"}, format="json").status_code == 400
+
+
+def test_contact_notes_land_on_timeline(two_tenants):
+    a, ua, b, ub = two_tenants
+    c = client_for(ua, a)
+    who = c.post("/api/contacts", {"name": "Asha"}, format="json").json()
+    assert c.post(f"/api/contacts/{who['id']}/notes", {"body": "Wants 400 bottles"}, format="json").status_code == 201
+    assert c.post(f"/api/contacts/{who['id']}/notes", {"body": "No answer", "kind": "call"}, format="json").status_code == 201
+    assert c.post(f"/api/contacts/{who['id']}/notes", {"body": " "}, format="json").status_code == 400
+    assert c.post(f"/api/contacts/{who['id']}/notes", {"body": "x", "kind": "sms"}, format="json").status_code == 400
+    tl = c.get(f"/api/contacts/{who['id']}/timeline").json()
+    assert [(e["type"], e["payload"]["body"]) for e in tl] == [("call_logged", "No answer"), ("note_added", "Wants 400 bottles")]
+    assert client_for(ub, b).post(f"/api/contacts/{who['id']}/notes", {"body": "x"}, format="json").status_code == 404
 
 
 def test_custom_role_limits_actions_and_records(two_tenants):
@@ -177,3 +220,25 @@ def test_other_tenant_rows_are_404(two_tenants):
 def test_bad_filter_value_is_400(two_tenants):
     a, ua, _, _ = two_tenants
     assert client_for(ua, a).get("/api/contacts?owner_user_id=nonsense").status_code == 400
+
+
+@pytest.mark.django_db
+def test_people_on_records_must_be_members(two_tenants):
+    """Any *_user_id field: a stray id (or another business's member) would leave the record owned by nobody here."""
+    a, ua, _, ub = two_tenants
+    c = client_for(ua, a)
+    with tenant_context(a.id):
+        contact = Contact.objects.create(tenant=a, name="Buyer")
+    for stranger in (uuid.uuid4(), ub):
+        resp = c.post("/api/crm/deals", {"contact": str(contact.id), "title": "X", "owner_user_id": str(stranger)}, format="json")
+        assert resp.status_code == 400 and "owner_user_id" in resp.json(), resp.content
+        assert c.post("/api/tasks/tasks", {"title": "T", "assignee_user_id": str(stranger)}, format="json").status_code == 400
+    rep = add_member(a)
+    deal = c.post("/api/crm/deals", {"contact": str(contact.id), "title": "X", "owner_user_id": str(rep)}, format="json")
+    assert deal.status_code == 201, deal.content
+    # The rep leaves: their old deal stays editable, because an unchanged value is not checked again
+    with tenant_context(a.id):
+        Membership.objects.filter(user_id=rep).update(status="disabled")
+    url = f"/api/crm/deals/{deal.json()['id']}"
+    assert c.patch(url, {"title": "Y", "owner_user_id": str(rep)}, format="json").status_code == 200
+    assert c.patch(url, {"owner_user_id": str(uuid.uuid4())}, format="json").status_code == 400

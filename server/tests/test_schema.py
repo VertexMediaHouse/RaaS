@@ -76,7 +76,8 @@ def test_ledgers_are_append_only_for_app(db):
     as_app()
     for q in ["delete from core_timelineevent", "update core_timelineevent set type = ''", "delete from core_result",
               "update core_result set value = 0", "delete from core_auditlog", "delete from inventory_stockmove",
-              "update marketing_consent set status = 'opted_out'"]:
+              "update marketing_consent set status = 'opted_out'", "update platform_creditentry set credits = 0",
+              "delete from platform_creditentry"]:
         with denied(), transaction.atomic():
             sql(q)
     sql("update core_result set status = status")  # status is the one correctable column

@@ -34,6 +34,7 @@ Signup (tenant + owner + defaults + industry template), tenant settings, members
 
 ## L4. Across the platform
 Dashboard summary, notifications from events, AI assistant (Claude API, to verify), platform billing (plans, result fees).
+- Done 2026-12-23: dashboard (`core/dashboard.py` + a `dashboard.py` per module), notifications (crm, booking handlers; accounting overdue job), billing read API (`modules/platform/views.py`), assistant (`modules/assistant/views.py`).
 
 ## L5. Integrations (each starts with doc verification)
 WhatsApp Cloud API, Gmail and Microsoft Graph, Meta, Google Business Profile and Ads, ElevenLabs, payment gateways, e-invoice IRP, Tally export, Supabase Storage, push notifications.

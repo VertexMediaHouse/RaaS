@@ -3,7 +3,7 @@ import uuid
 import pytest
 from django.db import DatabaseError, connection, transaction
 
-from core.models import Contact
+from core.models import Contact, Membership
 from core.tenancy import tenant_context
 
 from .conftest import client_for
@@ -64,7 +64,14 @@ def test_api_member_sees_only_own_contacts(two_tenants):
 def test_me_lists_memberships_without_tenant_header(two_tenants):
     a, ua, _, _ = two_tenants
     body = client_for(ua).get("/api/me").json()
-    assert body["tenants"] == [{"id": str(a.id), "name": "A Traders", "role": "owner"}]
+    assert body["tenants"] == [{"id": str(a.id), "name": "A Traders", "city": "", "industry": "", "role": "owner", "display_name": ""}]
+
+
+def test_me_hides_disabled_memberships(two_tenants):
+    a, ua, _, _ = two_tenants
+    with tenant_context(a.id):
+        Membership.objects.filter(user_id=ua).update(status="disabled")
+    assert client_for(ua).get("/api/me").json()["tenants"] == []
 
 
 def test_timeline_of_other_tenant_contact_is_404(two_tenants):

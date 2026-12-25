@@ -40,7 +40,7 @@ export function AreaChart({ points, label, height = 150, format = String }: { po
           <path d={line} fill="none" stroke="var(--marigold)" strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
           <line x1="0" x2={W} y1={H} y2={H} stroke="white" strokeOpacity="0.15" vectorEffect="non-scaling-stroke" />
         </svg>
-        <span className="num absolute top-0 right-0 -translate-y-full pb-1 text-[11px] text-white/40">{max}</span>
+        <span className="num absolute top-0 right-0 -translate-y-full pb-1 text-[11px] text-white/40">{format(max)}</span>
         {h && (
           <>
             <span className="pointer-events-none absolute top-0 bottom-0 w-px bg-white/30" style={{ left: `${hx}%` }} />

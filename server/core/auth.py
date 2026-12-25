@@ -1,8 +1,9 @@
-"""Supabase Auth JWT -> request.user, plus the RLS context for the request.
+"""Supabase Auth JWT (phone login) or our session cookie (Google login) -> request.user, plus the RLS context.
 
 Runs inside the request transaction (ATOMIC_REQUESTS), so set_context() lasts for the request only.
 """
 
+import datetime
 import uuid
 from dataclasses import dataclass
 from functools import lru_cache
@@ -11,10 +12,16 @@ import jwt
 from django.conf import settings
 from rest_framework import exceptions
 from rest_framework.authentication import BaseAuthentication
-from rest_framework.permissions import BasePermission
+from rest_framework.permissions import SAFE_METHODS, BasePermission
 
-from .models import Membership, Role
+from .contacts import normalize_phone
+from .models import Membership, Role, User
 from .tenancy import set_context
+
+SESSION_COOKIE = "raas_session"
+SESSION_AUDIENCE = "raas-session"
+# ponytail: logout clears the cookie only; a copied token works until it expires. Add a session table to revoke sooner.
+SESSION_LIFE = datetime.timedelta(days=7)
 
 
 @dataclass
@@ -46,12 +53,44 @@ def decode_token(token):
         raise exceptions.AuthenticationFailed(f"Invalid token: {e}") from e
 
 
+def make_session(user):
+    now = datetime.datetime.now(datetime.UTC)
+    claims = {"sub": str(user.id), "aud": SESSION_AUDIENCE, "iat": now, "exp": now + SESSION_LIFE}
+    return jwt.encode(claims, settings.JWT_SECRET, algorithm="HS256")
+
+
+def session_claims(request):
+    """The session cookie's user as claims in Supabase's shape, so the rest of the app sees one kind of user."""
+    if not settings.JWT_SECRET:
+        raise exceptions.AuthenticationFailed("Auth is not configured.")
+    # SameSite=Lax keeps other sites out; this also keeps out pages on sibling subdomains.
+    if request.method not in SAFE_METHODS and request.headers.get("Origin", settings.FRONTEND_URL) != settings.FRONTEND_URL:
+        raise exceptions.PermissionDenied("Wrong origin.")
+    try:
+        claims = jwt.decode(request.COOKIES[SESSION_COOKIE], settings.JWT_SECRET, algorithms=["HS256"],
+                            audience=SESSION_AUDIENCE, options={"require": ["exp", "sub"]})
+    except jwt.PyJWTError as e:
+        raise exceptions.AuthenticationFailed("Session ended. Log in again.") from e
+    user = User.objects.filter(id=claims["sub"]).first()
+    if user is None:
+        raise exceptions.AuthenticationFailed("Session ended. Log in again.")
+    return {"sub": claims["sub"], "email": user.email, "user_metadata": {"full_name": user.name, "avatar_url": user.avatar}}
+
+
+def claim_phone(claims):
+    """The verified phone in E.164. The claim may come without the leading +."""
+    return normalize_phone("+" + str(claims.get("phone") or ""))
+
+
 class SupabaseJWTAuthentication(BaseAuthentication):
     def authenticate(self, request):
         header = request.headers.get("Authorization", "")
-        if not header.startswith("Bearer "):
+        if header.startswith("Bearer "):
+            claims = decode_token(header.removeprefix("Bearer ").strip())
+        elif SESSION_COOKIE in request.COOKIES:
+            claims = session_claims(request)
+        else:
             return None
-        claims = decode_token(header.removeprefix("Bearer ").strip())
         try:
             user_id = uuid.UUID(claims["sub"])
         except (KeyError, ValueError) as e:

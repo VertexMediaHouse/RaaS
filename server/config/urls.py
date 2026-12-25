@@ -1,7 +1,16 @@
 from django.urls import include, path
 
+from core import google_login, views
+from modules.platform import views as billing
+
 urlpatterns = [
+    path("auth/google", google_login.start),
+    path("auth/google/callback", google_login.callback),
+    path("auth/me", views.me),
+    path("auth/logout", google_login.logout),
     path("api/", include("core.urls")),
+    path("api/billing", billing.billing),
+    path("api/billing/plans", billing.plans),
     path("api/crm/", include("modules.crm.urls")),
     path("api/marketing/", include("modules.marketing.urls")),
     path("api/tasks/", include("modules.tasks.urls")),
@@ -16,4 +25,5 @@ urlpatterns = [
     path("api/hrms/", include("modules.hrms.urls")),
     path("api/events/", include("modules.events.urls")),
     path("api/marketplace/", include("modules.marketplace.urls")),
+    path("api/assistant/", include("modules.assistant.urls")),
 ]

@@ -93,6 +93,27 @@ def test_inbox_api_and_reply(wa):
     assert c.get("/api/marketing/conversations").json()[0]["unread_count"] == 0
 
 
+def test_inbox_triage(wa, two_tenants):
+    """Close, reopen on a new message, assign to a member only, pause and resume the AI."""
+    a, ua, account = wa
+    _, _, _, ub = two_tenants
+    with tenant_context(a.id):
+        ingest_inbound(account, from_phone="9812345678", text="severe pain since morning", external_id="m1")
+    c = client_for(ua, a)
+    [conv] = c.get("/api/marketing/conversations").json()
+    assert (conv["handover_reason"], conv["ai_enabled"], bool(conv["urgent_at"])) == ("urgent", False, True)
+    url = f"/api/marketing/conversations/{conv['id']}"
+    assert c.patch(url, {"assignee_user_id": str(ub)}, format="json").status_code == 400  # not a member here
+    done = c.patch(url, {"assignee_user_id": str(ua), "status": "closed"}, format="json").json()
+    assert (done["assignee_user_id"], done["status"]) == (str(ua), "closed")
+    assert c.patch(url, {"status": "nope"}, format="json").status_code == 400
+    assert c.patch(url, {"ai_enabled": True}, format="json").json()["handover_reason"] == ""
+    assert c.patch(url, {"assignee_user_id": None}, format="json").json()["assignee_user_id"] is None
+    with tenant_context(a.id):
+        ingest_inbound(account, from_phone="9812345678", text="hello?", external_id="m2")
+    assert c.get(url).json()["status"] == "open"
+
+
 def test_other_tenant_cannot_see_inbox(wa, two_tenants):
     _, _, b, ub = two_tenants
     a, _, account = wa
@@ -155,6 +176,8 @@ def test_marketing_records_and_summary(wa, two_tenants):
             m = send_message(thread, body=f"mail {n}", user_id=ua)
         MessageEvent.objects.create(tenant=a, message=m, type="opened", occurred_at=timezone.now())
         Review.objects.create(tenant=a, channel_account=gbp, external_id="r1", rating=5, posted_at=timezone.now())
+        from core.events import record
+        record(tenant_id=a.id, module="accounting", type="payment_received", contact=ravi, payload={"amount_paise": 450000})
         Review.objects.create(tenant=a, channel_account=gbp, external_id="r2", rating=4, posted_at=timezone.now(), reply_body="Thanks",
                               replied_at=timezone.now())
     c, M = client_for(ua, a), "/api/marketing"
@@ -171,7 +194,8 @@ def test_marketing_records_and_summary(wa, two_tenants):
     c.post(f"{M}/post-targets", {"post": post["id"], "channel_account": str(gbp.id)}, format="json")
     assert results(c.get(f"{M}/posts?status=draft"))[0]["targets"][0]["channel"] == "google_business"
     s = c.get(f"{M}/summary").json()
-    assert s["waiting_approval"] == {"campaigns": 0, "posts": 1, "reviews": 1}
+    assert s["waiting_approval"] == {"campaigns": 0, "posts": 1, "reviews": 1, "ads": 0}
+    assert s["needs_you"] == 2  # Ravi asked a price; the email thread has no AI on
     assert c.patch(f"{M}/posts/{post['id']}", {"status": "scheduled"}, format="json").json()["status"] == "scheduled"  # approved
 
     calls = results(c.get(f"{M}/calls?outcome=meeting_booked"))
@@ -185,6 +209,7 @@ def test_marketing_records_and_summary(wa, two_tenants):
     s = c.get(f"{M}/summary").json()
     assert s["leads"] == {"total": 1, "by_channel": {"whatsapp": 1}}
     assert s["spend_paise"] == {"total": 150000, "by_channel": {"google_ads": 150000}} and s["cost_per_lead_paise"] == 150000
+    assert s["revenue_paise"] == {"total": 450000, "by_channel": {"whatsapp": 450000}}  # Ravi came on WhatsApp
     assert s["calls"] == {"made": 2, "received": 0, "connected": 1, "meetings": 1, "minutes": 3}
     assert s["email"] == {"sent": 2, "open_rate": 50.0, "reply_rate": 0.0}
     assert s["social"] == {"posts": {"scheduled": 1}}
@@ -192,6 +217,38 @@ def test_marketing_records_and_summary(wa, two_tenants):
     assert c.get(f"{M}/summary?from=2020-01-01&to=2020-01-31").json()["leads"]["total"] == 0
     assert c.get(f"{M}/summary?from=nope").status_code == 400
 
+    draft = c.post(f"{M}/campaigns", {"kind": "broadcast", "name": "Diwali", "channel_account": str(wa_account.id), "body": "Hi"},
+                   format="json").json()
+    assert (draft["status"], draft["channel"]) == ("draft", "whatsapp")
+    assert c.patch(f"{M}/campaigns/{draft['id']}", {"status": "cancelled"}, format="json").json()["status"] == "cancelled"  # discarded
+
     other = client_for(ub, b)
     assert results(other.get(f"{M}/calls")) == [] and results(other.get(f"{M}/sequences")) == []
     assert other.get(f"{M}/summary").json()["spend_paise"]["total"] == 0
+
+
+def test_templates_only_provider_approves_and_edits_reset(wa):
+    """People draft and submit; approval is the provider's. New words on a submitted template = back to draft."""
+    from modules.marketing.models import Consent, Template
+
+    a, ua, account = wa
+    c, M = client_for(ua, a), "/api/marketing"
+    t = c.post(f"{M}/templates", {"channel_account": str(account.id), "name": "offer", "body": "Hi {{1}}"}, format="json")
+    assert t.status_code == 201, t.json()
+    tid = t.json()["id"]
+    assert c.patch(f"{M}/templates/{tid}", {"provider_status": "approved"}, format="json").status_code == 400
+    assert c.patch(f"{M}/templates/{tid}", {"provider_status": "pending"}, format="json").json()["provider_status"] == "pending"
+    with tenant_context(a.id):
+        Template.objects.filter(id=tid).update(provider_status="approved")  # what the provider webhook would do
+    assert c.patch(f"{M}/templates/{tid}", {"category": "marketing"}, format="json").json()["provider_status"] == "draft"  # "" -> marketing
+    with tenant_context(a.id):
+        Template.objects.filter(id=tid).update(provider_status="approved")
+    assert c.patch(f"{M}/templates/{tid}", {"body": "Hi {{1}}"}, format="json").json()["provider_status"] == "approved"  # same words
+
+    with tenant_context(a.id):
+        ravi = Contact.objects.create(tenant=a, name="Ravi", phone="+919812345678")
+    r = c.post(f"{M}/consents", {"contact": str(ravi.id), "channel": "whatsapp", "status": "opted_in", "source": "staff",
+                                 "evidence": "Said yes at the counter"}, format="json")
+    assert (r.status_code, r.json()["contact_name"]) == (201, "Ravi")
+    with tenant_context(a.id):
+        assert Consent.objects.get().captured_at is not None

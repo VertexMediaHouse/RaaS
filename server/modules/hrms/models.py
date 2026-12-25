@@ -2,7 +2,7 @@
 
 from django.db import models
 
-from core.models import File, Ref, TenantModel, Updated, enum, paise
+from core.models import Contact, File, Ref, TenantModel, Updated, enum, paise
 
 
 class Department(TenantModel):
@@ -169,3 +169,30 @@ class KpiTarget(TenantModel, Updated):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["kpi", "employee", "period_start"], name="kpitarget_unique")]
+
+
+class JobOpening(TenantModel, Updated):
+    """Recruitment: AI writes the JD, a human approves, then it is posted."""
+
+    title = models.CharField(max_length=200)
+    department = models.ForeignKey(Department, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    description = models.TextField(blank=True, help_text="The JD")
+    status = enum("draft open closed", default="draft")
+    approved_by_user_id = models.UUIDField(null=True, blank=True)
+    posted_to = models.JSONField(default=list, blank=True, help_text="Boards it was posted on, e.g. ['linkedin']")
+
+
+class Candidate(TenantModel, Updated):
+    """An applicant. The person is a core contact; the resume is a core file."""
+
+    opening = models.ForeignKey(JobOpening, on_delete=models.CASCADE, related_name="candidates")
+    contact = models.ForeignKey(Contact, on_delete=models.CASCADE, related_name="+")
+    resume = models.ForeignKey(File, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    source = models.CharField(max_length=60, blank=True)
+    stage = enum("applied shortlisted interview offered joined rejected", default="applied")
+    ai_score = models.PositiveSmallIntegerField(null=True, blank=True, help_text="0-100, from the resume scan")
+    ai_reason = models.TextField(blank=True)
+    employee = models.ForeignKey(Employee, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["opening", "contact"], name="candidate_unique")]

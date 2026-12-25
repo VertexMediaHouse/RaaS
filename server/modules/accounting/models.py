@@ -158,3 +158,57 @@ class BankLine(TenantModel):
     payment = models.ForeignKey(Payment, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     journal_entry = models.ForeignKey(JournalEntry, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     import_batch = models.CharField(max_length=60, blank=True)
+
+
+class TallySync(TenantModel, Updated, Ref):
+    """Outbox to the RaaS Tally Agent on the business's PC. Rows wait here while the PC is off.
+    `key` is the unique ID that stops duplicate vouchers; failed rows are shown and retried."""
+
+    kind = enum("party_ledger sales_voucher receipt_voucher purchase_voucher")
+    key = models.CharField(max_length=80)
+    status = enum("pending_approval approved sent failed", default="pending_approval")
+    payload = models.JSONField(default=dict, blank=True, help_text="Frozen snapshot of what is sent")
+    approved_by_user_id = models.UUIDField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    last_error = models.CharField(max_length=500, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    tally_ref = models.CharField(max_length=100, blank=True, help_text="Voucher or ledger id Tally returns")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["tenant", "key"], name="tallysync_key_unique")]
+        indexes = [models.Index(fields=["tenant", "status", "created_at"], name="tallysync_queue_idx")]
+
+
+class TallyLedger(TenantModel):
+    """Read from Tally (build step 1): ledgers and balances. A cache, replaced on each sync."""
+
+    name = models.CharField(max_length=200)
+    parent_group = models.CharField(max_length=200, blank=True)
+    contact = models.ForeignKey(Contact, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    balance_paise = paise(help_text="Debit positive, credit negative")
+    synced_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["tenant", "name"], name="tallyledger_name_unique")]
+
+
+class Filing(TenantModel, Updated):
+    """A statutory return or payment: due-date calendar, CA review and filed proof. Tally prepares, a CA files."""
+
+    form = enum("gstr1 gstr2b gstr3b cmp08 gstr4 gstr9 gstr9c tds_challan form138 form140 form143 form130 form131 "
+                "advance_tax tax_audit itr pf esi pt")
+    period_start = models.DateField()
+    period_end = models.DateField()
+    due_on = models.DateField()
+    status = enum("upcoming prepared reviewed filed", default="upcoming")
+    amount_paise = paise(help_text="Tax or challan paid, if any")
+    reviewed_by_user_id = models.UUIDField(null=True, blank=True)
+    filed_on = models.DateField(null=True, blank=True)
+    ack_no = models.CharField(max_length=60, blank=True)
+    file = models.ForeignKey(File, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    note = models.TextField(blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["tenant", "form", "period_start"], name="filing_unique")]
+        indexes = [models.Index(fields=["tenant", "status", "due_on"], name="filing_due_idx")]

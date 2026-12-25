@@ -59,6 +59,7 @@ class Deal(TenantModel, Updated):
     qualified_at = models.DateTimeField(null=True, blank=True, help_text="Set once; guards the qualified_lead result")
     closed_at = models.DateTimeField(null=True, blank=True)
     lost_reason = models.CharField(max_length=200, blank=True)
+    score = enum("hot warm cold", blank=True, default="", help_text="AI lead score")
     custom = models.JSONField(default=dict, blank=True)
 
 

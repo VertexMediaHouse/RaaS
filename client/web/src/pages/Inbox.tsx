@@ -1,25 +1,42 @@
-import { Check, ChevronLeft, Clock, FlaskConical, MessageCircle, Phone, Search, SendHorizonal } from 'lucide-react';
+import { Bot, Check, ChevronLeft, Clock, FlaskConical, MessageCircle, Phone, Search, SendHorizonal } from 'lucide-react';
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
-import { type Conversation, type Deal, type Message, type TimelineEvent, api, useApi, useList } from '../api';
+import { type Conversation, type Deal, type Member, type Message, type Template, type TimelineEvent, api, needsHuman, useApi, useList } from '../api';
 import { dayLabel, inr, time, when } from '../format';
-import { Avatar, Empty, ErrorNote, Loading, ResultBadge, STAGE_LABEL, STAGES, stageColor } from '../ui';
+import { Avatar, CHANNEL_LABEL, Empty, ErrorNote, Loading, ResultBadge, STAGE_LABEL, STAGES, stageColor } from '../ui';
 
-type Filter = 'all' | 'unread';
+const FILTERS = { all: 'All chats', unread: 'Unread', human: 'Needs you', closed: 'Closed' } as const;
+type Filter = keyof typeof FILTERS;
+const KEEP: Record<Filter, (c: Conversation) => boolean> = {
+  all: (c) => c.status !== 'closed', unread: (c) => c.unread_count > 0, human: needsHuman, closed: (c) => c.status === 'closed',
+};
+
+/** Urgent / needs staff / AI paused, as a small pill. */
+function Triage({ c }: { c: Conversation }) {
+  if (c.status === 'closed') return null;
+  const [text, tone] = c.urgent_at || c.handover_reason === 'urgent' ? ['Urgent', 'bg-danger-soft text-danger']
+    : c.handover_reason === 'staff' ? ['Needs staff', 'bg-coral-soft text-coral']
+      : c.ai_enabled === false ? ['AI paused', 'bg-paper text-ink-soft'] : [];
+  return text ? <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${tone}`}>{text}</span> : null;
+}
 
 export default function Inbox() {
   const convs = useApi<Conversation[]>('/marketing/conversations', 5000);
+  const members = useList<Member>('/members?status=active&limit=500');
   const [selectedId, setSelectedId] = useState<string>();
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
+  const [channel, setChannel] = useState('');
+  const channels = [...new Set(convs.data?.map((c) => c.channel))];
   const selected = convs.data?.find((c) => c.id === selectedId);
-  const unreadCount = convs.data?.filter((c) => c.unread_count).length ?? 0;
+  const count = (f: Filter) => convs.data?.filter(KEEP[f]).length ?? 0;
 
   const open = async (c: Conversation) => {
     setSelectedId(c.id);
     if (c.unread_count) { await api(`/marketing/conversations/${c.id}/read`, { method: 'POST' }); convs.reload(); }
   };
   const shown = convs.data
-    ?.filter((c) => filter === 'all' || c.unread_count > 0)
+    ?.filter(KEEP[filter])
+    .filter((c) => !channel || c.channel === channel)
     .filter((c) => `${c.contact_name} ${c.contact_phone} ${c.last_preview}`.toLowerCase().includes(q.toLowerCase()));
 
   return (
@@ -30,20 +47,28 @@ export default function Inbox() {
             <h1 className="text-[20px] font-semibold tracking-tight">Inbox</h1>
             <SimulateInbound onDone={convs.reload} />
           </div>
-          <div className="relative">
+          <div className="flex gap-2">
+          <div className="relative flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-faint" aria-hidden />
             <input
               type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search chats"
               aria-label="Search conversations" className="w-full rounded-[9px] border border-line bg-paper py-2 pr-3 pl-9 placeholder:text-ink-faint"
             />
           </div>
+          {channels.length > 1 && (
+            <select value={channel} onChange={(e) => setChannel(e.target.value)} aria-label="Channel" className="rounded-[9px] border border-line bg-paper px-2 text-[13px]">
+              <option value="">All channels</option>
+              {channels.map((ch) => <option key={ch} value={ch}>{CHANNEL_LABEL[ch] ?? ch}</option>)}
+            </select>
+          )}
+          </div>
           <div role="tablist" aria-label="Filter" className="flex gap-1 rounded-[9px] bg-paper p-1">
-            {(['all', 'unread'] as const).map((f) => (
+            {(Object.keys(FILTERS) as Filter[]).map((f) => (
               <button
                 key={f} role="tab" aria-selected={filter === f} onClick={() => setFilter(f)}
-                className="flex-1 rounded-[7px] py-1.5 text-[13px] text-ink-soft aria-selected:bg-surface aria-selected:font-medium aria-selected:text-ink aria-selected:shadow-sm"
+                className="flex-1 rounded-[7px] py-1.5 text-[12.5px] text-ink-soft aria-selected:bg-surface aria-selected:font-medium aria-selected:text-ink aria-selected:shadow-sm"
               >
-                {f === 'all' ? 'All chats' : `Unread${unreadCount ? ` (${unreadCount})` : ''}`}
+                {FILTERS[f]}{(f === 'unread' || f === 'human') && count(f) ? ` (${count(f)})` : ''}
               </button>
             ))}
           </div>
@@ -52,8 +77,8 @@ export default function Inbox() {
           {convs.error && <ErrorNote message={convs.error} />}
           {convs.loading && <Loading />}
           {shown?.length === 0 && (
-            <Empty icon={<MessageCircle className="size-5" />} title={q || filter === 'unread' ? 'Nothing here' : 'No conversations yet'}>
-              {q || filter === 'unread' ? 'No chats match this view.' : 'New WhatsApp messages from customers land here and become leads.'}
+            <Empty icon={<MessageCircle className="size-5" />} title={q || channel || filter !== 'all' ? 'Nothing here' : 'No conversations yet'}>
+              {q || channel || filter !== 'all' ? 'No chats match this view.' : 'New WhatsApp messages from customers land here and become leads.'}
             </Empty>
           )}
           <ul className="space-y-0.5">
@@ -74,6 +99,7 @@ export default function Inbox() {
                     </span>
                     <span className="flex items-center gap-2">
                       <span className={`truncate text-[13px] ${c.unread_count ? 'text-ink' : 'text-ink-soft'}`}>{c.last_preview}</span>
+                      <Triage c={c} />
                       {c.unread_count > 0 && <span className="num ml-auto min-w-5 rounded-full bg-indigo px-1.5 text-center text-xs font-semibold text-white">{c.unread_count}</span>}
                     </span>
                   </span>
@@ -85,7 +111,7 @@ export default function Inbox() {
       </section>
       {selected ? (
         <>
-          <Thread key={selected.id} conv={selected} onBack={() => setSelectedId(undefined)} onSent={convs.reload} />
+          <Thread key={selected.id} conv={selected} members={members.data ?? []} onBack={() => setSelectedId(undefined)} onSent={convs.reload} />
           <ContactPanel conv={selected} />
         </>
       ) : (
@@ -97,13 +123,20 @@ export default function Inbox() {
   );
 }
 
-function Thread({ conv, onBack, onSent }: { conv: Conversation; onBack: () => void; onSent: () => void }) {
+function Thread({ conv, members, onBack, onSent }: { conv: Conversation; members: Member[]; onBack: () => void; onSent: () => void }) {
   const msgs = useApi<Message[]>(`/marketing/conversations/${conv.id}/messages`, 5000);
+  const templates = useList<Template>(conv.channel_account ? `/marketing/templates?channel_account=${conv.channel_account}&limit=100` : null).data ?? [];
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string>();
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [msgs.data?.length]);
+  const change = async (body: Partial<Conversation>) => {
+    try { await api(`/marketing/conversations/${conv.id}`, { method: 'PATCH', body }); setError(undefined); onSent(); }
+    catch (err) { setError((err as Error).message); }
+  };
+  const closed = conv.status === 'closed';
+  const chip = 'inline-flex items-center gap-1.5 rounded-[9px] border border-line px-3 py-1.5 text-[13px] hover:bg-paper';
 
   const send = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -124,13 +157,37 @@ function Thread({ conv, onBack, onSent }: { conv: Conversation; onBack: () => vo
         <div className="min-w-0">
           <p className="truncate font-semibold">{conv.contact_name}</p>
           <p className="num flex items-center gap-1.5 text-xs text-ink-soft">
-            <MessageCircle className="size-3.5 text-success" aria-hidden /> WhatsApp, {conv.contact_phone}
+            <MessageCircle className="size-3.5 text-success" aria-hidden /> {CHANNEL_LABEL[conv.channel] ?? conv.channel}, {conv.contact_phone}
           </p>
         </div>
-        <a href={`tel:${conv.contact_phone}`} className="ml-auto inline-flex items-center gap-1.5 rounded-[9px] border border-line px-3 py-1.5 text-[13px] hover:bg-paper">
-          <Phone className="size-3.5" aria-hidden /> Call
-        </a>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          <Triage c={conv} />
+          <label className="sr-only" htmlFor="assignee">Assigned to</label>
+          <select
+            id="assignee" value={conv.assignee_user_id ?? ''} onChange={(e) => change({ assignee_user_id: e.target.value || null })}
+            className="rounded-[9px] border border-line bg-surface px-2 py-1.5 text-[13px]"
+          >
+            <option value="">Not assigned</option>
+            {members.map((m) => <option key={m.user_id} value={m.user_id}>{m.display_name || m.email}</option>)}
+          </select>
+          <button type="button" className={chip} onClick={() => change({ ai_enabled: conv.ai_enabled === false })}>
+            <Bot className="size-3.5" aria-hidden /> {conv.ai_enabled === false ? 'Hand back to AI' : 'Pause AI'}
+          </button>
+          <button type="button" className={chip} onClick={() => change({ status: closed ? 'open' : 'closed' })}>
+            {closed ? 'Reopen' : 'Close chat'}
+          </button>
+          <a href={`tel:${conv.contact_phone}`} className={chip}>
+            <Phone className="size-3.5" aria-hidden /> Call
+          </a>
+        </div>
       </header>
+      {needsHuman(conv) && (
+        <p className="border-b border-line bg-coral-soft/60 px-5 py-2 text-[13px] text-ink">
+          {conv.handover_reason === 'urgent' ? 'Urgent words in this chat. The AI stopped; please reply yourself.'
+            : conv.handover_reason === 'staff' ? 'The AI handed this chat to your team (price, medicine or a complaint).'
+              : 'The AI is paused on this chat. Your team replies.'}
+        </p>
+      )}
       <div className="chat-canvas min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-10">
         {msgs.error && <ErrorNote message={msgs.error} />}
         {msgs.data?.map((m, i) => {
@@ -160,6 +217,18 @@ function Thread({ conv, onBack, onSent }: { conv: Conversation; onBack: () => vo
       <form onSubmit={send} className="border-t border-line bg-surface px-4 py-3">
         {error && <p role="alert" className="mb-2 text-danger">{error}</p>}
         <div className="flex items-end gap-2 rounded-[12px] border border-line bg-paper p-1.5 focus-within:border-indigo/50 focus-within:bg-surface">
+          {/* ponytail: puts the template's words in the box as plain text. Outside WhatsApp's 24-hour window the send
+              adapter must send the approved template by name with its values (to verify with the adapter). */}
+          {templates.length > 0 && (
+            <select
+              aria-label="Use a template" value=""
+              onChange={(e) => { const t = templates.find((x) => x.id === e.target.value); if (t) setDraft(t.body); }}
+              className="h-9 max-w-36 rounded-[9px] border border-line bg-surface px-2 text-[13px] text-ink-soft"
+            >
+              <option value="">Template…</option>
+              {templates.map((t) => <option key={t.id} value={t.id}>{t.name}{t.provider_status === 'approved' ? '' : ' (not approved)'}</option>)}
+            </select>
+          )}
           <label htmlFor="reply" className="sr-only">Reply</label>
           <textarea
             id="reply" rows={1} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey}
@@ -169,7 +238,7 @@ function Thread({ conv, onBack, onSent }: { conv: Conversation; onBack: () => vo
             <SendHorizonal className="size-4" aria-hidden />
           </button>
         </div>
-        <p className="mt-1.5 px-1 text-xs text-ink-faint">Enter sends, Shift+Enter adds a line. Replies stay queued until your WhatsApp number is connected.</p>
+        <p className="mt-1.5 px-1 text-xs text-ink-faint">Enter sends, Shift+Enter adds a line. Fill in the {'{{1}}'} gaps of a template before sending. Replies stay queued until your {CHANNEL_LABEL[conv.channel] ?? conv.channel} account is connected.</p>
       </form>
     </section>
   );

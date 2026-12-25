@@ -45,8 +45,12 @@ body { @apply bg-paper text-ink font-sans antialiased; font-size: 14px; }
 .dz svg { display: inline; vertical-align: baseline; }
 .dz a { color: #C2361D; }
 .dz a:hover { color: #9E2A15; }
-.dz .t { width: 100%; border-collapse: separate; border-spacing: 0; overflow: clip; font-size: 13.5px; }
-.dz .t th, .dz .t td { padding: 13px 16px; border-bottom: 1px solid #EEEBE6; text-align: left; vertical-align: middle; }
-.dz .t thead th { font-weight: 500; color: #6E6963; font-size: 12px; letter-spacing: .02em; background: #FAF9F7; }
-.dz .t tbody tr:last-child td, .dz .t tbody tr:last-child th { border-bottom: 0; }
-.dz .t tfoot td { border-top: 1px solid #E2DED7; border-bottom: 0; background: #FAF9F7; }
+
+/* Data tables, on generated and hand-written pages alike. In the components layer so utilities (text-right, bg-paper) win. */
+@layer components {
+  .t { width: 100%; border-collapse: separate; border-spacing: 0; overflow: clip; font-size: 13.5px; }
+  .t th, .t td { padding: 13px 16px; border-bottom: 1px solid #EEEBE6; text-align: left; vertical-align: middle; }
+  .t thead th { font-weight: 500; color: #6E6963; font-size: 12px; letter-spacing: .02em; background: #FAF9F7; }
+  .t tbody tr:last-child td, .t tbody tr:last-child th { border-bottom: 0; }
+  .t tfoot td { border-top: 1px solid #E2DED7; border-bottom: 0; background: #FAF9F7; }
+}

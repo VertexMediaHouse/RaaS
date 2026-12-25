@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
-import { type ReactNode, useEffect, useRef } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { api, useApi } from './api';
 import { initials } from './format';
 
 export function RaasMark({ size = 18 }: { size?: number }) {
@@ -52,6 +53,28 @@ export function PageHeader({
   );
 }
 
+/** Top of a channel screen: what is not sent yet. `connect`: no account of this channel yet, so link to Integrations. */
+export function DemoStrip({ children, connect }: { children: ReactNode; connect?: boolean }) {
+  return (
+    <p role="note" className="mx-6 mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[10px] border border-line bg-paper px-4 py-2.5 text-[13px] text-ink-soft lg:mx-8">
+      <span className="rounded-full bg-ink px-2 py-0.5 text-[11px] font-semibold text-white">Demo</span>
+      <span className="min-w-0 flex-1">{children}</span>
+      {connect && <a href="#/settings" className="font-medium text-ink underline">Connect in Integrations</a>}
+    </p>
+  );
+}
+
+/** A figure tile: label, big number, small line under it. */
+export function Stat({ label, value, sub }: { label: string; value: ReactNode; sub?: ReactNode }) {
+  return (
+    <div className="panel p-5">
+      <p className="text-xs font-medium text-ink-soft">{label}</p>
+      <p className="num mt-2 text-[30px] leading-none font-semibold tracking-tight text-ink">{value}</p>
+      {sub && <p className="mt-2.5 text-xs text-ink-soft">{sub}</p>}
+    </div>
+  );
+}
+
 export function ToggleSwitch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label?: string }) {
   return (
     <button
@@ -75,23 +98,42 @@ export function ToggleSwitch({ checked, onChange, label }: { checked: boolean; o
 
 export type Lang = 'English' | 'हिंदी' | 'ગુજરાતી';
 
-export function LangToggle({ value, onChange }: { value: Lang; onChange: (v: Lang) => void }) {
+export function LangToggle({ value, onChange, dark = false }: { value: Lang; onChange: (v: Lang) => void; dark?: boolean }) {
   const langs: Lang[] = ['English', 'हिंदी', 'ગુજરાતી'];
   return (
-    <div className="inline-flex items-center rounded-[10px] border border-line bg-surface p-0.5 text-xs font-medium">
+    <div className={`inline-flex items-center rounded-[10px] border p-0.5 text-xs font-medium ${dark ? 'border-white/20' : 'border-line bg-surface'}`}>
       {langs.map((l) => (
         <button
           key={l}
           type="button"
+          aria-pressed={value === l}
           onClick={() => onChange(l)}
           className={`rounded-[8px] px-3 py-1.5 transition-colors ${
-            value === l ? 'bg-ink text-white' : 'text-ink-soft hover:text-ink'
+            value === l ? (dark ? 'bg-white text-ink' : 'bg-ink text-white') : dark ? 'text-white/75 hover:text-white' : 'text-ink-soft hover:text-ink'
           }`}
         >
           {l}
         </button>
       ))}
     </div>
+  );
+}
+
+const LANG_CODE: Record<Lang, string> = { English: 'en', 'हिंदी': 'hi', 'ગુજરાતી': 'gu' };
+/** The language the business's agents use with customers: the first of tenant.languages. Saved for the whole business. */
+export function CustomerLang() {
+  const t = useApi<{ languages: string[] }>('/tenant');
+  const [error, setError] = useState<string>();
+  const code = t.data?.languages?.[0] ?? 'en';
+  const value = (Object.keys(LANG_CODE) as Lang[]).find((l) => LANG_CODE[l] === code) ?? 'English';
+  const set = (l: Lang) => api('/tenant', { method: 'PATCH', body: { languages: [LANG_CODE[l], ...(t.data?.languages ?? []).filter((x) => x !== LANG_CODE[l])] } })
+    .then(() => { setError(undefined); t.reload(); }, (e: Error) => setError(e.message));
+  return (
+    <span className="inline-flex items-center gap-2" title="The language your agents reply to customers in">
+      <span className="text-xs text-ink-soft">Customers hear</span>
+      <LangToggle value={value} onChange={set} />
+      {error && <span role="alert" className="text-xs text-danger">Not saved</span>}
+    </span>
   );
 }
 
@@ -110,6 +152,7 @@ export function SegmentedTabs<T extends string>({
         <button
           key={opt}
           type="button"
+          aria-pressed={value === opt}
           onClick={() => onChange(opt)}
           className={`rounded-[8px] px-3 py-1.5 transition-colors ${
             value === opt ? 'bg-ink text-white' : 'text-ink-soft hover:text-ink'
@@ -142,6 +185,12 @@ export const Empty = ({ icon, title, children }: { icon?: ReactNode; title: stri
 
 export const STAGES = ['new', 'contacted', 'qualified', 'won', 'lost'] as const;
 export const STAGE_LABEL: Record<string, string> = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', won: 'Won', lost: 'Lost' };
+/** Marketing channel keys (channel accounts, lead sources) -> words. */
+export const CHANNEL_LABEL: Record<string, string> = {
+  whatsapp: 'WhatsApp', website: 'Website forms', google_ads: 'Google ads', google_business: 'Google profile',
+  instagram: 'Instagram', facebook: 'Facebook', linkedin: 'LinkedIn', email: 'Email', sms: 'SMS', voice: 'AI calls',
+  manual: 'Added by hand',
+};
 export const stageColor = (s: string) => `var(--stage-${s})`;
 
 export function StagePill({ stage }: { stage: string }) {

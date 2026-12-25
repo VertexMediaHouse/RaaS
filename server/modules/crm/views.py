@@ -8,6 +8,7 @@ from rest_framework.response import Response
 from core.api import CustomFieldsSerializer, TenantSerializer, TenantViewSet, crud, router
 from core.events import record
 from core.models import Contact, Item
+from core.notify import notify
 
 from . import services
 from .models import Deal, Pipeline, Quote, QuoteLine, Stage
@@ -67,7 +68,11 @@ class DealViewSet(TenantViewSet):
         stage_key = s.validated_data.pop("stage", {}).get("key")
         if stage_key and not Stage.objects.filter(pipeline_id=deal.pipeline_id, key=stage_key).exists():
             raise ValidationError({"stage": f"Unknown stage '{stage_key}' for this pipeline"})
+        previous = deal.owner_user_id
         s.save()
+        if deal.owner_user_id and deal.owner_user_id not in (previous, self.request.user.id):
+            notify(deal.tenant_id, [deal.owner_user_id], kind="crm.deal_assigned", title=f"Lead for you: {deal.title}"[:200],
+                   body=deal.contact.name, ref_type="crm.deal", ref_id=deal.id)
         if stage_key:
             services.move_stage(deal, stage_key, actor_user_id=self.request.user.id)
 

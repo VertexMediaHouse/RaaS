@@ -1,8 +1,8 @@
 import { Search, Users } from 'lucide-react';
 import { useDeferredValue, useState } from 'react';
-import { type Contact, useList } from '../api';
+import { type Contact, api, currentTenant, useList } from '../api';
 import { date } from '../format';
-import { Avatar, Empty, ErrorNote, Loading, PageHeader } from '../ui';
+import { Avatar, Empty, ErrorNote, Loading, PageHeader, btn } from '../ui';
 
 const STAGE: Record<string, { label: string; color: string }> = {
   subscriber: { label: 'Subscriber', color: 'var(--stage-new)' },
@@ -15,6 +15,12 @@ export default function Contacts({ initialQuery = '' }: { initialQuery?: string 
   const [q, setQ] = useState(initialQuery);
   const query = useDeferredValue(q);
   const contacts = useList<Contact>(`/contacts${query ? `?q=${encodeURIComponent(query)}` : ''}`);
+  const [asked, setAsked] = useState<Set<string>>(new Set());
+  const [error, setError] = useState<string>();
+  const reviews = currentTenant()?.industry !== 'clinic'; // clinics do not ask for reviews (docs/DECISIONS.md)
+  const ask = (c: Contact) => confirm(`Send ${c.name || c.phone} your Google review link on WhatsApp?`) &&
+    api('/marketing/review-requests', { method: 'POST', body: { contact: c.id } })
+      .then(() => { setAsked(new Set(asked).add(c.id)); setError(undefined); }, (e: Error) => setError(e.message));
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader title="Contacts" sub="Every customer, once. Marketing, sales and support all add to the same record.">
@@ -27,6 +33,7 @@ export default function Contacts({ initialQuery = '' }: { initialQuery?: string 
         </div>
       </PageHeader>
       {contacts.error && <ErrorNote message={contacts.error} />}
+      {error && <ErrorNote message={error} />}
       <div className="min-h-0 flex-1 overflow-auto px-6 pb-8 lg:px-8">
         <div className="panel overflow-hidden">
           {contacts.loading && <Loading />}
@@ -45,6 +52,7 @@ export default function Contacts({ initialQuery = '' }: { initialQuery?: string 
                   <th className="px-5 py-3 font-medium">Email</th>
                   <th className="px-5 py-3 font-medium">Stage</th>
                   <th className="px-5 py-3 text-right font-medium">Added</th>
+                  {reviews && <th className="px-5 py-3"><span className="sr-only">Google review</span></th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -59,6 +67,13 @@ export default function Contacts({ initialQuery = '' }: { initialQuery?: string 
                         <span className="inline-flex items-center gap-1.5 text-[13px]"><span className="size-2 rounded-full" style={{ background: st.color }} />{st.label}</span>
                       </td>
                       <td className="num px-5 py-3 text-right text-ink-soft">{date(c.created_at)}</td>
+                      {reviews && (
+                        <td className="px-5 py-3 text-right">
+                          {asked.has(c.id)
+                            ? <span role="status" className="text-[12.5px] text-success">Review link queued on WhatsApp</span>
+                            : <button type="button" className={btn.ghost} onClick={() => ask(c)}>Ask for a review</button>}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

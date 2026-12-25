@@ -20,7 +20,7 @@ from rest_framework.response import Response
 from rest_framework.routers import DefaultRouter
 from rest_framework.views import exception_handler, set_rollback
 
-from .access import can, scoped
+from .access import can, check_members, scoped
 from .contacts import validate_custom
 
 VERBS = {"list": "view", "retrieve": "view", "create": "create", "update": "edit", "partial_update": "edit", "destroy": "delete"}
@@ -69,11 +69,19 @@ class TenantViewSet(viewsets.ModelViewSet):
 
 
 class TenantSerializer(serializers.ModelSerializer):
-    """Hides tenant; id and timestamps are read-only."""
+    """Hides tenant; id and timestamps are read-only. A person put on a record (any `*_user_id` or `*_user_ids` field)
+    must be an active member of this business, or the record would belong to someone nobody can see."""
 
     class Meta:
         exclude = ["tenant"]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    def to_internal_value(self, data):
+        attrs = super().to_internal_value(data)
+        for f, v in attrs.items():
+            if f.endswith(("_user_id", "_user_ids")) and v != getattr(self.instance, f, None):  # unchanged: keep it
+                check_members(v if isinstance(v, list) else [v], f)
+        return attrs
 
 
 class CustomFieldsSerializer(TenantSerializer):

@@ -1,4 +1,6 @@
+from core.contacts import source_channel
 from core.events import on
+from core.notify import admins, notify
 
 from .models import Deal, Pipeline, Quote, Stage
 from .services import create_lead, mark_sent, move_stage
@@ -61,3 +63,13 @@ def quote_discount_decided(event):
         quote = Quote.objects.filter(id=p["ref_id"], status="draft").first()
         if quote:
             mark_sent(quote, actor_user_id=event.actor_user_id)
+
+
+@on("crm.lead_created")
+def tell_about_new_lead(event):
+    """The deal's owner hears of a new lead, or owners and admins while nobody has it. Never whoever added it."""
+    deal = Deal.objects.filter(id=event.payload.get("deal_id")).first()
+    if deal:
+        people = [deal.owner_user_id] if deal.owner_user_id else admins(deal.tenant_id)
+        notify(deal.tenant_id, [u for u in people if u != event.actor_user_id], kind="crm.lead", title=f"New lead: {deal.title}"[:200],
+               body=f"From {source_channel(deal.source)}", ref_type="crm.deal", ref_id=deal.id, event=event)

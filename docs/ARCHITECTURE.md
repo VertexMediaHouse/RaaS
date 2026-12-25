@@ -5,7 +5,10 @@
 .claude/            Claude Code material: CLAUDE.md (repo rules), settings.json
 client/             all frontend (pnpm workspace)
   web/              React 19 + TS, Vite, Tailwind 4. Hash routes. Talks only to Django /api.
-    src/routes.tsx  every hash route and the sidebar (NAV); App.tsx draws the shell from it
+    src/routes.tsx  every hash route and the sidebar (NAV; CLINIC_NAV for a business whose industry is clinic); App.tsx draws the shell from it
+    src/pages/clinic/  the clinic version: Home, Today (queue), Bookings, Patients, Leads, Messages, Doctors; clinic.ts holds its pure rules
+    src/pages/m/       the clinic app on the phone (#/m/...): own shell and bottom tabs, reuses pages/clinic; m.ts holds its pure rules
+    src/auth.ts, pages/Auth.tsx  login and registration (phone, Google); authText.ts has the en/hi/gu text
     src/pages/<module>/  screens; most are generated from docs/designs by scripts/design2tsx.py
   tokens/           Colours, radius, font. Web sets them as CSS variables; mobile will import the object.
   mobile/           Expo field companion (not created yet, see ROADMAP)
@@ -15,17 +18,19 @@ server/             all backend
     api.py          TenantViewSet + crud() + router: every API is built from these (pagination, filters, perms, scope)
     access.py       permission codes and record scope
     endpoints.py    core REST APIs (L2); views.py: health, me, results, activity, dev token
+    google_login.py Continue with Google: OAuth flow, session cookie, logout; cors.py allows FRONTEND_URL only
     contacts.py     phone normalising, dedupe by identity, merge, custom field validation
     approvals.py    approval request/decide; catalog.py price lookup; numbering.py document numbers
     gst.py          GST arithmetic; secrets.py Fernet for connection secrets; notify.py in-app notifications
     jobs.py         @every periodic jobs, run by `manage.py tick` per active tenant
-    modules.py      ModuleConfig: loads each module's handlers.py and jobs.py on startup
+    modules.py      ModuleConfig: loads each module's handlers.py, jobs.py and dashboard.py on startup
+    dashboard.py    GET /api/dashboard: modules add a section with @section(name, perm); each user gets only the sections they may see
     public.py       endpoints without sign-in: tenant from the page slug, rate limits, honeypot
     exports.py      CSV that is safe to open in a spreadsheet
   modules/crm       pipelines, stages, deals, quotes
   modules/marketing channels, inbox, consent, templates, campaigns, sequences, AI agents, calls, posts, reviews, ads
   modules/<app>     tasks, support, accounting, inventory, hrms, events, marketplace, booking, sales, subscriptions,
-                    service, sites; assistant and platform are tables only so far (see docs/DATABASE.md)
+                    service, sites; platform: plans and the business's bill (`/api/billing`); assistant: questions answered by Claude reading the API as the asker
                     Each app: models.py, 0001_initial, 0002_security (RLS, composite FKs, triggers)
   tests/
   scripts/db.mjs    local Postgres via embedded-postgres (no Docker); data in server/.pgdata
@@ -34,8 +39,8 @@ docs/               SPEC, ARCHITECTURE, DATABASE (target schema), ROADMAP, DECIS
 ```
 
 ## Request flow
-1. Web sends `Authorization: Bearer <Supabase JWT>` and `X-Tenant-ID`.
-2. `core.auth.SupabaseJWTAuthentication` verifies the JWT (JWKS in production, HS256 secret locally), sets `app.user_id`, checks membership, sets `app.tenant_id`.
+1. Web sends `X-Tenant-ID` and either `Authorization: Bearer <Supabase JWT>` (phone login) or the httpOnly `raas_session` cookie (Google login).
+2. `core.auth.SupabaseJWTAuthentication` verifies the JWT (JWKS in production, HS256 secret locally) or the cookie (HS256, `JWT_SECRET`), sets `app.user_id`, checks membership, sets `app.tenant_id`.
 3. Both are `set_config(..., true)`: transaction-local. `ATOMIC_REQUESTS=True` makes each request one transaction, so context never leaks between requests or pooled connections.
 4. Postgres RLS policies filter every tenant table on `app.tenant_id`. No context = no rows.
 
@@ -69,12 +74,12 @@ docs/               SPEC, ARCHITECTURE, DATABASE (target schema), ROADMAP, DECIS
 - Open design point for the real webhook: it arrives without tenant context, but `ChannelAccount` is RLS-protected. Needs a narrow lookup (e.g. a `security definer` function returning tenant_id by sender id).
 
 ## API (all under /api, tenant required unless noted)
-Router resources (`core/api.py`): list is `GET <path>` with cursor pagination `{next, previous, results}` (`?limit=` up to 500), exact-match filters as query params (comma = any of, `null`), `?q=` search; item is `<path>/{id}` (GET/PATCH/PUT/DELETE as allowed). Permission code `<module>.<object>.<verb>` per action. Database rule violations return 409 (`conflict`, `in_use`), RLS/grant refusals 403.
+Router resources (`core/api.py`): list is `GET <path>` with cursor pagination `{next, previous, results}` (`?limit=` up to 500), exact-match filters as query params (comma = any of, `null`), `?q=` search; item is `<path>/{id}` (GET/PATCH/PUT/DELETE as allowed). Permission code `<module>.<object>.<verb>` per action. Database rule violations return 409 (`conflict`, `in_use`), RLS/grant refusals 403. A field named `*_user_id` or `*_user_ids` must hold active members of the tenant (400 otherwise); a value left unchanged on update is not checked again.
 
 | Method | Path | Notes |
 |---|---|---|
 | GET | health | no auth |
-| GET | me | signed in, no tenant: memberships |
+| GET | me | signed in, no tenant: memberships, each with the business's `industry` |
 | POST | tenants | signed in, no tenant: create a business, caller becomes owner, industry template applied |
 | GET/PATCH | tenant | settings; POST tenant/close (owner) |
 | router | members, roles, teams, team-members | members: one active owner always; only owners grant owner |
@@ -94,6 +99,10 @@ Router resources (`core/api.py`): list is `GET <path>` with cursor pagination `{
 | GET | results/daily | `?metric=&days=` zero-filled daily values (IST dates) |
 | GET | results | latest 20 counted results with their source event (the ledger) |
 | GET | activity | latest 30 timeline events across the tenant, with contact names |
+| GET | dashboard | `?from=&to=` (default: this month so far; at most 366 days); `{from, to, previous, attention, <section>...}`: approvals, crm (leads by channel vs the previous period, pipeline by stage, won, open, waiting), tasks (mine), support, accounting (receivable, overdue, invoiced, received), inventory (low stock). Sections need their permission; crm and support follow record scope |
+| router | assistant/threads | own threads only (owners too); GET/POST/PATCH title/DELETE |
+| GET/POST | assistant/threads/{id}/messages | GET the conversation; POST `{body}` asks: `{reply, answered, messages}`; 503 when no Claude credentials, 502 when Claude stops early (nothing stored) |
+| GET | billing, billing/plans | `platform.billing.view` (owner/admin): current subscription, plan and fees, period, counted results × fee per metric, total; plans: active plans |
 | router | crm/pipelines, crm/stages | stages: `?pipeline=` |
 | router | crm/deals | `?stage=<keys>&kind=open,qualified,won,lost&pipeline=&owner_user_id=&contact=&q=`; PATCH `stage` by key moves it (events, results) |
 | router | crm/quotes | body has `lines` (item fills description, HSN, unit, GST, price); totals and number (QT/yy-yy/nnnn) computed; edit/delete only in draft |
@@ -115,20 +124,21 @@ Router resources (`core/api.py`): list is `GET <path>` with cursor pagination `{
 | router | inventory/boms, inventory/productions | BOM nested `lines` with `scrap_bp`; POST productions/{id}/start, complete, cancel |
 | router | sales/registers, sales/tables | registers: `warehouse_id` for stock |
 | GET/POST | sales/shifts | `?open=1`; one open shift per register; POST {id}/close `{closing_cash_paise}` returns expected cash and difference |
-| router | sales/orders | nested `lines` (`options`: ItemOption ids, frozen with price); POST {id}/confirm, pay `{mode, amount_paise}`, fulfil, complete, cancel; with `register` the open shift is attached |
+| router | sales/orders | nested `lines` (`options`: ItemOption ids, frozen with price); POST {id}/confirm, pay `{mode, amount_paise}`, fulfil, complete, cancel; with `register` the open shift is attached; `?ref_type=&ref_id=` finds a visit's bill |
 | GET/PATCH | sales/kitchen | open orders' lines `?kitchen_status=queued,preparing`; PATCH `kitchen_status` |
 | GET | sales/payments | `?order=` |
 | router | subscriptions/plans | `kind`, `interval`, `price_paise`, allowances, `duration_days`, `installments` |
 | GET/POST/PATCH | subscriptions/subscriptions | POST `{contact, plan, starts_on?}` lays out installments and bills today's; PATCH only `auto_renew`, `ends_on`; POST {id}/pause `{until}`, resume, cancel, use `{kind: session/visit}` |
 | GET/PATCH | subscriptions/installments | `?subscription=&status=`; PATCH amount while unbilled; POST {id}/pay `{mode, amount_paise}`, {id}/waive |
 | router | booking/resources, services, availability, time-off, sessions | POST sessions/{id}/cancel, done |
-| GET | booking/slots | `?service=&date=` free start times |
-| GET/POST/PATCH | booking/bookings | `?from=&to=`; POST {id}/confirm, check-in, complete, no-show, cancel |
+| GET | booking/slots | `?service=&date=[&resource=][&step=]` free start times |
+| GET/POST/PATCH | booking/bookings | `?from=&to=`; POST {id}/confirm, check-in, start (with the doctor), complete, no-show, cancel; rows carry `resource` and `contact_phone` |
 | GET | booking/public/{slug}/services, booking/public/{slug}/slots | no sign-in; services with `online_bookable` |
 | POST | booking/public/{slug}/book | no sign-in; `{service, starts_at, name, phone}` |
 | router | service/jobs | `?from=&to=` scheduled days; POST {id}/en-route, start, complete `{signature_file?}`, cancel |
 | router | service/parts | parts and labour; only while the job is open |
-| router | sites/pages, sites/forms | form `fields`: `[{key, label, type, required, options, maps_to}]`; `maps_to` = contact.name/phone/email, contact.custom.*, deal.title, deal.custom.* |
+| router | sites/pages | landing `content`: `{headline, tagline, offer, sections: [{id, title, body, on}], domain: {name, status}}`; the server checks it, and a domain is always `pending` (connecting is not built) |
+| router | sites/forms | form `fields`: `[{key, label, type, required, options, maps_to}]`; `maps_to` = contact.name/phone/email, contact.custom.*, deal.title, deal.custom.* |
 | GET/DELETE | sites/submissions | `?form=&contact=` |
 | GET | sites/public/{slug} | no sign-in; published page and its forms |
 | POST | sites/public/{slug}/submit | no sign-in; `{form, data, utm?, consent?}`; always answers `{status: received}` |
@@ -146,10 +156,31 @@ Router resources (`core/api.py`): list is `GET <path>` with cursor pagination `{
 | GET/PUT | marketplace/profile | own profile, needed before posting; GET marketplace/profiles lists all |
 | router | marketplace/requirements, marketplace/responses | `?mine=1`; only the writer edits; the buyer calls responses/{id}/shortlist, accept, decline |
 | GET/POST | marketplace/messages | `?response=`; only the two businesses see them |
-| GET | marketing/conversations | `?status=` |
+| GET/POST | marketing/consents | `?contact=&channel=&status=`; append-only (no PATCH or DELETE), latest first; the server sets `captured_at`; rows carry `contact_name` |
+| GET/PATCH | marketing/conversations | `?status=`; rows carry `channel_account`; PATCH `{ai_enabled, status, assignee_user_id}` only; turning the AI back on clears `handover_reason` and `urgent_at` |
+| router | marketing/segments | `filter`: `{stage, source, tags, language}` (checked); GET segments/audience `?channel=&segment=` gives `{contacts, agreed, opted_out}` from the consent ledger |
+| router | marketing/campaigns | rows carry `channel` (from the channel account); POST {id}/send writes recipients for the segment's contacts who agreed (nothing is sent) |
+| router | marketing/templates | `provider_status` may be set only to draft or pending; editing the words sends it back to draft; `variables[i]` names what `{{i+1}}` stands for (Name, Date…) |
+| router | marketing/posts, marketing/post-targets | posts carry `targets` with `channel_account`, `status`, `error` and `metrics` (`url`: the post on Google); `?from=&to=` by `scheduled_at`. Job `marketing.google_posts` publishes due approved posts to the Google profile |
+| router | marketing/agents | `?kind=&enabled=`; `handover_rules`: `{urgent_words, staff_words, handover, ...}`, word lists checked and lowercased |
+| GET | marketing/summary | `?from=&to=`; also `revenue_paise {total, by_channel}`: payments received, credited to the channel the contact came from; `waiting_approval {campaigns, posts, reviews, ads}`; `needs_you`: open chats with the AI off or handed over. The sidebar badges read it every 60 s |
 | GET/POST | marketing/conversations/{id}/messages | POST `{body}` queues a reply |
 | POST | marketing/conversations/{id}/read | |
-| POST | dev/token, marketing/dev/inbound | only when DEBUG=1 and DEV_AUTH=1 |
+| GET | marketing/google/oauth/start, marketing/google/oauth/callback | connect Business Profile and Ads; separate from Google login |
+| GET | marketing/google/ads-accounts | `{accounts: [{id, name, login_id}], error}`, asked live from Google |
+| POST | marketing/google/config | `selected_ads_customer_id` must be one of those accounts; `selected_gbp_location` one of `gbp_locations` (every account of the login, each with its `account`); also budget, autopilot |
+| GET/PATCH | marketing/google/profile | the picked Business Profile: `{phone, website, description, hours, special_hours, services, booking_link, verification, google_updates, pending_edits, can_edit_services, errors}`; PATCH any of the first seven (needs marketing.channel.edit), sent to Google as one `locations.patch`; a `marketing.profile_changed` event (`modules/marketing/google_profile.py`) |
+| GET/POST/DELETE | marketing/google/photos | `{photos: [{name, url, thumb, category, at}]}`; POST `{url, category}` (public https link), DELETE `?name=` (this profile's only); needs marketing.channel.edit; `marketing.photo_added` / `photo_removed` events |
+| POST | marketing/review-requests | `{contact}`: queues the Google review link on WhatsApp (needs marketing.review.edit, WhatsApp consent; never for clinics). Handler on `booking.attended` does the same when the reviews autopilot is on (`modules/marketing/handlers.py`) |
+| GET/POST | marketing/google/health | `{billing: ready|pending|missing, verification, call, location, errors}`; POST `{add: "call", phone}` or `{add: "location"}` adds that extra to every ad on Google (needs marketing.ad.edit; `marketing.ad_extra_added` event; `modules/marketing/google_health.py`) |
+| jobs | marketing.google_sync, google_posts, google_conversions | hourly numbers, ad verdicts, cap, reviews; due Google posts each tick; finished bookings from ad clicks to Google Ads (only with `GOOGLE_SEND_CONVERSIONS`) (`modules/marketing/jobs.py`) |
+| GET | marketing/google/status | connection and choices; while no location is saved it asks Google again |
+| GET | marketing/google/analytics | `?days=`; `{gbp_performance, profile, reviews, review_count, average_rating, ads_summary, errors}`, asked live from Google |
+| router | marketing/ad-campaigns | rows carry `to_google` (a Google ad with an Ads account picked) and `final_url`; POST {id}/approve, {id}/start `{monthly_budget_paise, final_url}`, {id}/pause, {id}/budget `{monthly_budget_paise}` (live only). With `to_google` these change the campaign on Google (`modules/marketing/google_ads.py`); Google's refusal is a 400 and nothing is saved. Each change is a `marketing.ad_changed` event. Rows of ads on Google carry `spec.google_review {approval, strength, problems}` from the hourly sync. GET {id}/history `{changes: [{at, where: raas|google, by, change, detail}], error}`. GET/POST {id}/google: `{keywords, blocked, schedule, searches, bidding}` live from Google; POST one of `{add_keyword, match}`, `{keyword_status, resource}`, `{remove_keyword}`, `{block}`, `{unblock}`, `{bidding, target_cpa_paise, max_cpc_paise}`, `{schedule: {days, from, to}}` (needs marketing.ad.edit) |
+| POST | dev/token, marketing/dev/inbound | only when DEBUG=1 and DEV_AUTH=1; dev/token takes `{phone, code}` for a test user |
+| GET | /auth/google, /auth/google/callback | not under /api; sign in with Google, then redirect to `FRONTEND_URL/#/dashboard` |
+| GET | /auth/me (same as /api/me) | the signed-in person and their `tenants`; 401 when signed out |
+| POST | /auth/logout | clears the session cookie |
 
 ## Design system
 Tokens in `client/tokens`. Navy ink sidebar grouped by module (unbuilt Marketing channels shown as "Soon"), top bar with customer search and connection status, cool paper background, indigo for actions and selection, marigold reserved for results (what customers pay for), one colour per lead stage. Instrument Sans, tabular numerals for figures, `en-IN` formats (₹ with lakh grouping, DD MMM YYYY). Icons: lucide-react.

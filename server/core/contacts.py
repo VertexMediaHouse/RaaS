@@ -26,6 +26,12 @@ def normalize_phone(raw, default_cc="91"):
     return e164 if 8 <= len(e164) <= 16 else ""
 
 
+def source_channel(source):
+    """A lead or contact source -> its channel: marketing:whatsapp -> whatsapp, site:<slug> -> website, else the kind."""
+    kind, _, rest = (source or "unknown").partition(":")
+    return {"marketing": rest, "site": "website"}.get(kind, kind)
+
+
 def find_contact(*, phone="", email="", handle=None):
     """Existing contact by phone, email or (kind, value) handle, via identities."""
     keys = [("phone", phone), ("email", (email or "").lower())] + ([handle] if handle else [])

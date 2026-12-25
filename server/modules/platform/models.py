@@ -2,7 +2,7 @@
 
 from django.db import models
 
-from core.models import GlobalModel, TenantModel, Updated, enum, paise
+from core.models import GlobalModel, Ref, TenantModel, Updated, enum, paise
 
 
 class Plan(GlobalModel):
@@ -29,3 +29,16 @@ class Subscription(TenantModel, Updated):
     period_end = models.DateField()
     gateway = models.CharField(max_length=40, blank=True, help_text="Gateway to decide")
     gateway_ref = models.CharField(max_length=200, blank=True)
+
+
+class CreditEntry(TenantModel, Ref):
+    """AI and provider credits ledger. 1 credit = Rs 1 of provider cost before GST. Append-only: balance = sum(credits)."""
+
+    kind = enum("grant usage adjustment")
+    credits = models.IntegerField(help_text="Positive for grants, negative for usage")
+    need = models.CharField(max_length=40, blank=True, help_text="e.g. whatsapp_marketing, ai_text, sms, email")
+    provider = models.CharField(max_length=40, blank=True)
+    note = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["tenant", "created_at"], name="creditentry_tenant_idx")]

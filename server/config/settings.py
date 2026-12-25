@@ -10,7 +10,8 @@ if _env_file.exists():
     for line in _env_file.read_text().splitlines():
         if line.strip() and not line.lstrip().startswith("#") and "=" in line:
             key, value = line.split("=", 1)
-            os.environ.setdefault(key.strip(), value.strip())
+            if value.strip():  # a blank line means "not set": it must not hide a default or a later value
+                os.environ.setdefault(key.strip(), value.strip())
 
 
 def env(key, default=None):
@@ -51,6 +52,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "core.cors.FrontendCors",
     "django.middleware.security.SecurityMiddleware",
     "django.middleware.common.CommonMiddleware",
 ]
@@ -106,12 +108,24 @@ RAAS_ENCRYPTION_KEY = env("RAAS_ENCRYPTION_KEY", "")
 GOOGLE_CLIENT_ID = env("GOOGLE_CLIENT_ID", "")
 GOOGLE_CLIENT_SECRET = env("GOOGLE_CLIENT_SECRET", "")
 GOOGLE_OAUTH_REDIRECT_URI = env("GOOGLE_OAUTH_REDIRECT_URI", "http://localhost:8000/api/marketing/google/oauth/callback")
-GOOGLE_ADS_DEVELOPER_TOKEN = env("GOOGLE_ADS_DEVELOPER_TOKEN", "")
-GOOGLE_ADS_LOGIN_CUSTOMER_ID = env("GOOGLE_ADS_LOGIN_CUSTOMER_ID", "")
 GOOGLE_FRONTEND_RETURN_URL = env("GOOGLE_FRONTEND_RETURN_URL", "http://localhost:5173/#/google")
+# Finished bookings from Google ad clicks go back to Google Ads (Data Manager API). Adds a sensitive OAuth scope: the owner
+# connects Google again after turning it on, and the Cloud app needs Google's scope verification. See docs/DECISIONS.md.
+GOOGLE_SEND_CONVERSIONS = env("GOOGLE_SEND_CONVERSIONS") == "1"
 
 # Supabase Auth. Production: set SUPABASE_JWKS_URL (asymmetric keys).
 # Local dev/tests: HS256 with SUPABASE_JWT_SECRET. See docs/DECISIONS.md (to verify).
 SUPABASE_JWKS_URL = env("SUPABASE_JWKS_URL", "")
 SUPABASE_JWT_SECRET = env("SUPABASE_JWT_SECRET", "dev-jwt-secret-change-me-32-bytes!!" if DEBUG else "")
 SUPABASE_JWT_AUDIENCE = env("SUPABASE_JWT_AUDIENCE", "authenticated")
+
+# Continue with Google (core/google_login.py). Uses GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET above.
+# The web app and this server must share a site (app.example.in, api.example.in), or the SameSite=Lax cookie is not sent.
+FRONTEND_URL = (env("FRONTEND_URL") or "http://localhost:5173").rstrip("/")
+GOOGLE_REDIRECT_URI = env("GOOGLE_REDIRECT_URI") or "http://localhost:8000/auth/google/callback"
+JWT_SECRET = env("JWT_SECRET") or ("dev-session-secret-change-me-32-bytes!!" if DEBUG else "")
+
+# Assistant (modules/assistant). Without a key the SDK also reads ANTHROPIC_AUTH_TOKEN or an `ant auth login` profile;
+# with no credentials at all the assistant answers 503. claude-opus-5-6 needs 30-day data retention on the account.
+ANTHROPIC_API_KEY = env("ANTHROPIC_API_KEY", "")
+ASSISTANT_MODEL = env("ASSISTANT_MODEL", "claude-opus-5-6")

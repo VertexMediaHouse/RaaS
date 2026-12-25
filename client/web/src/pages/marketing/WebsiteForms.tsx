@@ -2,9 +2,37 @@
 import { useState } from 'react';
 import { type MarketingSummary, api, useApi, useList } from '../../api';
 import { when } from '../../format';
-import { ErrorNote } from '../../ui';
+import { ErrorNote, btn, inputCls } from '../../ui';
 
-type SiteForm = { id: string; page: string; fields: { key: string; label: string; type: string; required?: boolean; maps_to: string }[] };
+type FormField = { key: string; label: string; type: string; required?: boolean; options?: string[]; maps_to: string };
+type SiteForm = { id: string; page: string; fields: FormField[] };
+const TYPES: Record<string, string> = { text: 'Short answer', textarea: 'Long answer', phone: 'Phone', email: 'Email', number: 'Number', date: 'Date', select: 'Pick one', checkbox: 'Tick box' };
+// A key the server accepts: [a-z][a-z0-9_]{0,39}, unique in the form.
+const keyFor = (label: string, taken: string[]) => {
+  const base = (label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^[^a-z]+|_+$/g, '') || 'field').slice(0, 34);
+  let k = base;
+  for (let i = 2; taken.includes(k); i++) k = `${base}_${i}`;
+  return k;
+};
+
+/** A new question at the end of the form. Its answer stays on the enquiry (not mapped to a contact field). */
+function AddField({ taken, onAdd }: { taken: string[]; onAdd: (f: FormField) => void }) {
+  const [label, setLabel] = useState('');
+  const [type, setType] = useState('text');
+  const [options, setOptions] = useState('');
+  const opts = options.split(',').map((o) => o.trim()).filter(Boolean);
+  return (
+    <div className="flex flex-wrap items-end gap-2 border-t border-line pt-3">
+      <label className="flex flex-1 flex-col gap-1 text-[12.5px] font-medium">New question<input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={80} className={inputCls} /></label>
+      <label className="flex flex-col gap-1 text-[12.5px] font-medium">Answer type
+        <select value={type} onChange={(e) => setType(e.target.value)} className={inputCls}>{Object.entries(TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+      </label>
+      {type === 'select' && <label className="flex flex-col gap-1 text-[12.5px] font-medium">Choices (commas)<input value={options} onChange={(e) => setOptions(e.target.value)} className={inputCls} /></label>}
+      <button type="button" className={btn.ghost} disabled={!label.trim() || (type === 'select' && !opts.length)}
+        onClick={() => { onAdd({ key: keyFor(label, taken), label: label.trim(), type, required: false, ...(type === 'select' ? { options: opts } : {}), maps_to: '' }); setLabel(''); setOptions(''); }}>Add</button>
+    </div>
+  );
+}
 export type Submission = { id: string; form: string; contact: string | null; contact_name: string | null; data: Record<string, unknown>; submitted_at: string };
 /** What they asked for: every answer except name and phone, which the Who column already shows. */
 export const need = (data: Record<string, unknown>) =>
@@ -16,16 +44,20 @@ export default function WebsiteForms() {
   const subs = useList<Submission>('/sites/submissions?limit=20');
   const month = useApi<MarketingSummary>('/marketing/summary').data?.website.enquiries;
   const [error, setError] = useState<string>();
+  const [preview, setPreview] = useState(false);
   const form = forms.data?.[0];
   const formPage = Object.fromEntries((forms.data ?? []).map((f) => [f.id, f.page]));
   const pageTitle = Object.fromEntries((pages.data ?? []).map((p) => [p.id, p.title]));
-  const toggle = async (key: string) => {
+  const saveFields = async (next: FormField[]) => {
     if (!form) return;
-    const next = form.fields.map((f) => (f.key === key ? { ...f, required: !f.required } : f));
     try { await api(`/sites/forms/${form.id}`, { method: 'PATCH', body: { fields: next } }); setError(undefined); }
     catch (e) { setError((e as Error).message); }
     forms.reload();
   };
+  const toggle = (key: string) => form && saveFields(form.fields.map((f) => (f.key === key ? { ...f, required: !f.required } : f)));
+  const move = (i: number, by: number) => { if (!form) return; const n = [...form.fields]; [n[i], n[i + by]] = [n[i + by], n[i]]; saveFields(n); };
+  // Name and phone make the lead: the server needs them mapped, so they cannot be removed here.
+  const fixed = (f: FormField) => f.maps_to === 'contact.name' || f.maps_to === 'contact.phone';
   return (
     <div className="dz min-h-0 flex-1 overflow-y-auto">
       <div style={{ display: "flex", flexDirection: "column", gap: "20px", padding: "28px 32px 40px", minWidth: "0" }}>
@@ -47,7 +79,7 @@ export default function WebsiteForms() {
               <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
                 <h2 id="websiteforms-h72" style={{ margin: "0", fontSize: "18px", fontWeight: "600" }}>Enquiry form</h2>
                 <div style={{ fontSize: "12.5px", color: "#6E6963", display: "flex", alignItems: "center", gap: "8px" }}>
-                  <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Preview</button>
+                  {form && <button type="button" aria-pressed={preview} onClick={() => setPreview(!preview)} style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: preview ? "#141414" : "#FFFFFF", color: preview ? "#FFFFFF" : "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>{preview ? 'Edit' : 'Preview'}</button>}
                 </div>
               </div>
               <p style={{ margin: "0 0 6px", fontSize: "13.5px", lineHeight: "1.5", color: "#5F5B55" }}>
@@ -56,17 +88,35 @@ export default function WebsiteForms() {
               {forms.error && <ErrorNote message={forms.error} />}
               {error && <ErrorNote message={error} />}
               {forms.data?.length === 0 && <p style={{ margin: "0", fontSize: "13px", color: "#5F5B55" }}>No form on your website yet.</p>}
-              {form?.fields.map((f) => (
+              {preview && form && (
+                <form aria-label="Form preview" onSubmit={(e) => e.preventDefault()} className="flex flex-col gap-3 rounded-[12px] bg-paper p-4">
+                  {form.fields.map((f) => (
+                    <label key={f.key} className="flex flex-col gap-1 text-[13px] font-medium">{f.label}{f.required ? ' *' : ''}
+                      {f.type === 'textarea' ? <textarea disabled rows={2} className={inputCls} /> : f.type === 'select'
+                        ? <select disabled className={inputCls}>{(f.options ?? []).map((o) => <option key={o}>{o}</option>)}</select>
+                        : <input disabled type={f.type === 'phone' ? 'tel' : f.type} className={f.type === 'checkbox' ? 'size-4' : inputCls} />}
+                    </label>
+                  ))}
+                  <button type="submit" disabled className={`${btn.dark} self-start`}>Send enquiry</button>
+                </form>
+              )}
+              {!preview && form?.fields.map((f, i) => (
                 <div key={f.key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", padding: "12px 0", borderTop: "1px solid #EEEBE6" }}>
                   <span style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                     <span style={{ fontSize: "14.5px", fontWeight: "600" }}>{f.label}</span>
-                    <span style={{ fontSize: "12.5px", color: "#5F5B55" }}>{f.required ? 'Required' : 'Optional'}</span>
+                    <span style={{ fontSize: "12.5px", color: "#5F5B55" }}>{TYPES[f.type] ?? f.type} · {f.required ? 'Required' : 'Optional'}</span>
+                    <span className="flex gap-3 text-[12px]">
+                      <button type="button" disabled={i === 0} onClick={() => move(i, -1)} aria-label={`Move ${f.label} up`} className="underline disabled:opacity-40">Up</button>
+                      <button type="button" disabled={i === form.fields.length - 1} onClick={() => move(i, 1)} aria-label={`Move ${f.label} down`} className="underline disabled:opacity-40">Down</button>
+                      {!fixed(f) && <button type="button" onClick={() => saveFields(form.fields.filter((x) => x.key !== f.key))} aria-label={`Remove ${f.label}`} className="text-danger underline">Remove</button>}
+                    </span>
                   </span>
                   <button role="switch" aria-checked={!!f.required} aria-label={`${f.label} required`} onClick={() => toggle(f.key)} style={{ position: "relative", flex: "none", width: "48px", height: "28px", border: "0", borderRadius: "999px", background: f.required ? "#141414" : "#D9D4CC", cursor: "pointer" }}>
                     <span style={{ position: "absolute", top: "3px", ...(f.required ? { right: "3px" } : { left: "3px" }), width: "22px", height: "22px", borderRadius: "50%", background: "#FFFFFF" }} />
                   </button>
                 </div>
               ))}
+              {form && !preview && <AddField taken={form.fields.map((f) => f.key)} onAdd={(f) => saveFields([...form.fields, f])} />}
             </section>
             <section aria-labelledby="websiteforms-h73" style={{ display: "flex", flexDirection: "column", gap: "0px", padding: "22px", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px", overflow: "hidden", minWidth: "0" }}>
               <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
@@ -107,7 +157,7 @@ export default function WebsiteForms() {
                   <div style={{ flex: "1", display: "flex", flexDirection: "column", gap: "3px" }}>
                     <span style={{ fontSize: "15px", fontWeight: "600" }}>Lead given to your team</span>
                     <span style={{ fontSize: "13.5px", lineHeight: "1.45", color: "#5F5B55" }}>
-                      Turn by turn: Priya, then Mehul. Above ₹1 L, you also get an alert.
+                      By your lead rules in Sales. The people picked on the form also get an alert.
                     </span>
                   </div>
                   <span style={{ width: "36px", height: "36px", flex: "none", borderRadius: "10px", background: "#F1EEE9", display: "grid", placeItems: "center" }}>

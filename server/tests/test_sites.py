@@ -102,3 +102,19 @@ def test_cancelled_class_seat_can_be_booked_again(clinic):  # noqa: F811
     assert book().status_code == 400
     c.post(f"/api/booking/bookings/{first['id']}/cancel")
     assert book().json()["status"] == "booked"
+
+
+def test_landing_content_shape_and_domain_stays_pending(two_tenants):
+    """The website editor saves sections and a domain into page content. Domain: cleaned, always pending (no DNS check yet)."""
+    a, ua, _, _ = two_tenants
+    c = client_for(ua, a)
+    p = c.post(f"{S}/pages", {"slug": "a-home", "kind": "landing", "title": "A", "content": {
+        "headline": "Steel bottles", "sections": [{"title": "About", "body": "Since 1990", "on": False}, {"title": " Contact "}],
+        "domain": {"name": "https://www.AShop.in/", "status": "connected"}}}, format="json")
+    assert p.status_code == 201, p.json()
+    body = p.json()["content"]
+    assert body["sections"] == [{"id": "0", "title": "About", "body": "Since 1990", "on": False}, {"id": "1", "title": "Contact", "body": "", "on": True}]
+    assert body["domain"] == {"name": "ashop.in", "status": "pending"}
+    for bad in ({"domain": {"name": "not a domain"}}, {"sections": [{"body": "no title"}]}, {"headline": 5}, []):
+        assert c.patch(f"{S}/pages/{p.json()['id']}", {"content": bad}, format="json").status_code == 400, bad
+    assert "domain" not in c.patch(f"{S}/pages/{p.json()['id']}", {"content": {"domain": None}}, format="json").json()["content"]
