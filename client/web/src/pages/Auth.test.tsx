@@ -21,6 +21,7 @@ beforeEach(() => {
     if (path === '/auth/me') return token === 'Bearer tok' ? json(me) : google && !token ? json({ ...me, phone: '', name: 'Asha Shah', email: 'asha@example.com' }) : json({}, 401);
     if (path === '/auth/logout') { google = false; return new Response(null, { status: 204 }); }
     if (path === '/api/tenants') return json({ id: 't1', name: body.name, city: body.city }, 201);
+    if (path.startsWith('/api/dashboard')) return json({ from: '2026-12-01', to: '2026-12-26', previous: { from: '2026-11-01', to: '2026-11-26' }, attention: [] });
     return json({ results: [] });
   });
 });

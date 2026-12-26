@@ -90,6 +90,38 @@ def test_members_keep_one_owner_and_only_owner_grants_owner(two_tenants):
     assert client_for(ua, a).post("/api/members", {"user_id": str(uuid.uuid4()), "role": "owner"}, format="json").status_code == 201
 
 
+def test_invite_by_phone_or_email_is_claimed_at_sign_in(two_tenants):
+    import datetime
+
+    import jwt
+    from django.conf import settings
+
+    a, ua, b, ub = two_tenants
+    owner, admin = client_for(ua, a), client_for(add_member(a, "admin"), a)
+    assert owner.post("/api/members/invite", {"display_name": "Ravi"}, format="json").status_code == 400
+    assert admin.post("/api/members/invite", {"phone": "98450 00001", "role": "owner"}, format="json").status_code == 403
+    inv = owner.post("/api/members/invite", {"display_name": "Ravi", "phone": "98450 00001", "role": "member"}, format="json")
+    assert inv.status_code == 201 and inv.json()["status"] == "invited" and inv.json()["phone"] == "+919845000001"
+    assert owner.post("/api/members/invite", {"phone": "+919845000001"}, format="json").status_code == 400  # already invited
+    assert owner.post("/api/members/invite", {"display_name": "Ravi", "email": "Ravi@x.in"}, format="json").status_code == 201
+    client_for(ub, b).post("/api/members/invite", {"phone": "9845000002"}, format="json")  # someone else
+
+    def signed_in(user, **claims):
+        now = datetime.datetime.now(datetime.UTC)
+        c = APIClient()
+        token = jwt.encode({"sub": str(user), "aud": settings.SUPABASE_JWT_AUDIENCE, "iat": now, "exp": now + datetime.timedelta(minutes=5),
+                            **claims}, settings.SUPABASE_JWT_SECRET, algorithm="HS256")
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        return c
+
+    ravi = uuid.uuid4()
+    me = signed_in(ravi, phone="919845000001", email="ravi@x.in").get("/api/me").json()
+    assert [t["id"] for t in me["tenants"]] == [str(a.id)]  # both invites to A: one membership; not B's
+    assert results(owner.get(f"/api/members?user_id={ravi}"))[0]["status"] == "active"
+    assert len(results(owner.get("/api/members?status=invited"))) == 1  # the email invite stays, unclaimed
+    assert signed_in(uuid.uuid4(), phone="919845000003").get("/api/me").json()["tenants"] == []
+
+
 def test_contact_phone_normalised_and_deduped(two_tenants):
     a, ua, _, _ = two_tenants
     c = client_for(ua, a)

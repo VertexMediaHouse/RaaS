@@ -58,7 +58,8 @@ class Template(TenantModel, Updated):
     category = models.CharField(max_length=40, blank=True)
     body = models.TextField()
     variables = models.JSONField(default=list, blank=True)
-    provider_status = enum("draft pending approved rejected", default="draft")
+    provider_status = enum("draft pending approved rejected paused disabled", default="draft")
+    rejection_reason = models.CharField(max_length=300, blank=True, help_text="Meta's reason when it rejects, pauses or disables")
     external_id = models.CharField(max_length=200, blank=True)
     dlt_template_id = models.CharField(max_length=30, blank=True, help_text="SMS only: DLT-registered template id")
 
@@ -134,6 +135,7 @@ class Campaign(TenantModel, Updated):
     status = enum("draft scheduled sending done cancelled", default="draft")
     scheduled_at = models.DateTimeField(null=True, blank=True)
     counts = models.JSONField(default=dict, blank=True)
+    variables = models.JSONField(default=list, blank=True, help_text="Values for the template's {{1}}, {{2}}...; {name} = the contact's name")
 
 
 class CampaignRecipient(TenantModel):
@@ -194,6 +196,19 @@ class Agent(TenantModel, Updated):
     voice_id = models.CharField(max_length=100, blank=True)
     external_agent_id = models.CharField(max_length=200, blank=True)
     enabled = models.BooleanField(default=False)
+
+
+class BotReply(TenantModel, Updated):
+    """WhatsApp chatbot rule: the welcome message, a reply to keywords, or the fallback. Runs before the AI agent."""
+
+    channel_account = models.ForeignKey(ChannelAccount, on_delete=models.CASCADE, related_name="+")
+    trigger = enum("welcome keyword fallback", default="keyword")
+    keywords = models.JSONField(default=list, blank=True, help_text="Words or phrases; a button's title works as one")
+    body = models.TextField()
+    buttons = models.JSONField(default=list, blank=True, help_text="Up to 3 reply buttons, 20 letters each")
+    handover = models.BooleanField(default=False, help_text="After this reply the AI stops and staff take the chat")
+    position = models.PositiveIntegerField(default=0)
+    enabled = models.BooleanField(default=True)
 
 
 class Call(TenantModel):

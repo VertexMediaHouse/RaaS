@@ -1,11 +1,17 @@
 """Inventory APIs. Mounted at /api/inventory/. Stock only changes through services.move()."""
 
+import datetime
+from decimal import Decimal
+
+from django.db.models import Sum
+from django.urls import path
 from django.utils import timezone
 from rest_framework import serializers
-from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.decorators import action, api_view
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
+from core.access import can
 from core.api import TenantSerializer, TenantViewSet, crud, router, serializer_for
 from core.models import Item
 
@@ -347,4 +353,31 @@ class ProductionViewSet(TenantViewSet):
 
 r.register("productions", ProductionViewSet, basename="production")
 
-urlpatterns = r.urls
+
+
+@api_view(["GET"])
+def stock(request):
+    """Inventory > Stock: one row per item and warehouse that has stock settings (every move makes one), with on hand,
+    reorder level, average cost, value and what went out on deliveries in the last 30 days (for sells a day)."""
+    if not can(request.user, "inventory.stock.view"):
+        raise PermissionDenied("Needs permission inventory.stock.view")
+    key = ("item", "warehouse")
+    have = {(r["item"], r["warehouse"]): r for r in StockLevel.objects.values(*key).annotate(on_hand=Sum("on_hand"), reserved=Sum("reserved"))}
+    since = timezone.now() - datetime.timedelta(days=30)
+    sold = {(r["item"], r["warehouse"]): -r["q"] for r in StockMove.objects.filter(kind="delivery", moved_at__gte=since)
+            .values(*key).annotate(q=Sum("qty"))}
+    rows = []
+    for s in ItemSetting.objects.filter(item__archived_at__isnull=True).select_related("item", "warehouse").order_by("item__name", "warehouse__name"):
+        k, lv = (s.item_id, s.warehouse_id), have.get((s.item_id, s.warehouse_id), {})
+        on_hand, zero = lv.get("on_hand") or Decimal(0), Decimal(0)
+        rows.append({"id": s.id, "item": s.item_id, "item_name": s.item.name, "sku": s.item.sku, "unit": s.item.unit,
+                     "category": s.item.category, "warehouse": s.warehouse_id, "warehouse_name": s.warehouse.name,
+                     "on_hand": f"{on_hand:f}", "reserved": f"{lv.get('reserved') or zero:f}",
+                     "reorder_level": f"{s.reorder_level:f}" if s.reorder_level is not None else None,
+                     "reorder_qty": f"{s.reorder_qty:f}" if s.reorder_qty is not None else None,
+                     "avg_cost_paise": s.avg_cost_paise, "value_paise": round(on_hand * s.avg_cost_paise),
+                     "sold_30d": f"{sold.get(k, zero):f}"})
+    return Response(rows)
+
+
+urlpatterns = [path("stock", stock), *r.urls]

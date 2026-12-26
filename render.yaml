@@ -1,0 +1,30 @@
+# Render Blueprint for the Django API (docs/DECISIONS.md, "Hosting on free plans"). Spec: https://render.com/docs/blueprint-spec
+# The free plan has no pre-deploy command, so migrations run at the end of the build, as the table owner.
+# No healthCheckPath: /api/health queries Postgres, and frequent checks would keep the Neon database awake all month.
+services:
+  - type: web
+    name: raas-api
+    runtime: python
+    plan: free
+    region: singapore # can't be changed later; keep it next to the Neon database (aws-ap-southeast-1)
+    rootDir: server
+    buildCommand: pip install -r requirements.txt && RAAS_DB_ROLE=owner python manage.py migrate --noinput
+    startCommand: gunicorn config.wsgi --threads 4 --timeout 120
+    envVars:
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: JWT_SECRET
+        generateValue: true
+      # Fernet key (Render's generated values are standard base64, which Fernet refuses). Make one with
+      # python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+      # and never change it once integrations are connected: their tokens are sealed with it.
+      - key: RAAS_ENCRYPTION_KEY
+        sync: false
+      - key: DATABASE_URL # Neon, role raas_app (server/scripts/neon_setup.sql)
+        sync: false
+      - key: DATABASE_URL_OWNER # Neon, role raas_owner
+        sync: false
+      - key: PROXY_SECRET # same value as the Worker's PROXY_SECRET
+        sync: false
+      - key: FRONTEND_URL # the web app's address, e.g. https://raas.<account>.workers.dev
+        sync: false

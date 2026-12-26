@@ -1,11 +1,20 @@
 """CRM APIs: pipelines, stages, deals, quotes. Mounted at /api/crm/."""
 
+import datetime
+from collections import Counter, defaultdict
+
+from django.db.models import Avg, Count, F, Max, Q, Sum
+from django.urls import path
+from django.utils import timezone
 from rest_framework import serializers
-from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.decorators import action, api_view
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from core.api import CustomFieldsSerializer, TenantSerializer, TenantViewSet, crud, router
+from core.access import can, scoped
+from core.api import CustomFieldsSerializer, TenantSerializer, TenantViewSet, between, crud, router
+from core.contacts import source_channel
+from core.dashboard import Period
 from core.events import record
 from core.models import Contact, Item
 from core.notify import notify
@@ -164,4 +173,69 @@ class QuoteViewSet(TenantViewSet):
 
 r.register("quotes", QuoteViewSet, basename="quote")
 
-urlpatterns = r.urls
+
+def closed_numbers(deals, params):
+    """Deals closed in the period: won, lost, win rate (won of closed, percent) and average days from lead to won."""
+    won = Q(stage__kind="won")
+    c = between(deals.filter(stage__kind__in=["won", "lost"]), params, "closed_at").aggregate(
+        won=Count("id", filter=won), lost=Count("id", filter=Q(stage__kind="lost")), value=Sum("value_paise", filter=won),
+        days=Avg(F("closed_at") - F("created_at"), filter=won))
+    closed = c["won"] + c["lost"]
+    return {"won": c["won"], "won_paise": c["value"] or 0, "lost": c["lost"],
+            "win_rate": round(100 * c["won"] / closed) if closed else None,
+            "days_to_close": round(c["days"].total_seconds() / 86400, 1) if c["days"] is not None else None}
+
+
+@api_view(["GET"])
+def summary(request):
+    """Sales numbers for ?from=&to= (local days; default this month so far) with the period before (core.dashboard.Period).
+    Deals follow record scope. Revenue here is the value of deals won in the period; money received is Accounts'."""
+    if not can(request.user, "crm.deal.view"):
+        raise PermissionDenied("Needs permission crm.deal.view")
+    period = Period.parse(request.query_params)
+    deals = scoped(Deal.objects.all(), request.user, "owner_user_id")
+    new = between(deals, period.params, "created_at")
+    won = between(deals.filter(stage__kind="won"), period.params, "closed_at")
+    sent = between(Quote.objects.filter(deal__in=deals).exclude(status="draft"), period.params, "issued_on", moment=False)
+
+    owners = defaultdict(lambda: {"leads": 0, "quotes": 0, "won": 0, "won_paise": 0})
+    for o, n in new.values_list("owner_user_id").annotate(n=Count("id")):
+        owners[o]["leads"] = n
+    for o, n in sent.values_list("deal__owner_user_id").annotate(n=Count("id")):
+        owners[o]["quotes"] = n
+    for o, n, v in won.values_list("owner_user_id").annotate(n=Count("id"), v=Sum("value_paise")):
+        owners[o].update(won=n, won_paise=v or 0)
+
+    sources = defaultdict(lambda: {"leads": 0, "won": 0, "won_paise": 0, "last_lead_at": None})
+    for src, last in deals.values_list("source").annotate(last=Max("created_at")):
+        s = sources[source_channel(src)]
+        s["last_lead_at"] = max(filter(None, [s["last_lead_at"], last]), default=None)
+    for src, n in new.values_list("source").annotate(n=Count("id")):
+        sources[source_channel(src)]["leads"] += n
+    for src, n, v in won.values_list("source").annotate(n=Count("id"), v=Sum("value_paise")):
+        sources[source_channel(src)]["won"] += n
+        sources[source_channel(src)]["won_paise"] += v or 0
+
+    open_ = deals.filter(stage__kind__in=Stage.OPEN_KINDS).select_related("contact", "stage")
+    month_end = (period.end.replace(day=1) + datetime.timedelta(days=32)).replace(day=1) - datetime.timedelta(days=1)
+    soon = open_.filter(expected_close_on__isnull=False).order_by("expected_close_on", "-value_paise")[:6] \
+        or open_.order_by("-value_paise", "-updated_at")[:6]
+    lost = Counter(r or "" for r in between(deals.filter(stage__kind="lost"), period.params, "closed_at").values_list("lost_reason", flat=True))
+    totals = open_.aggregate(n=Count("id"), v=Sum("value_paise"),
+                             due=Sum("value_paise", filter=Q(expected_close_on__lte=month_end, expected_close_on__gte=timezone.localdate())))
+    return Response({
+        "from": period.start, "to": period.end, "previous": {"from": period.prev_start, "to": period.prev_end},
+        "leads": {"total": new.count(), "previous": between(deals, period.prev_params, "created_at").count()},
+        "closed": closed_numbers(deals, period.params), "closed_before": closed_numbers(deals, period.prev_params),
+        "open": {"count": totals["n"], "value_paise": totals["v"] or 0, "due_this_month_paise": totals["due"] or 0},
+        "quotes_sent": sent.count(),
+        "by_owner": [{"owner_user_id": o, **v} for o, v in sorted(owners.items(), key=lambda kv: -kv[1]["won_paise"])],
+        "by_source": [{"channel": c, **v} for c, v in sorted(sources.items(), key=lambda kv: -kv[1]["leads"])],
+        "closing_soon": [{"id": d.id, "title": d.title, "contact_name": d.contact.name, "stage": d.stage.key, "stage_name": d.stage.name,
+                          "value_paise": d.value_paise, "expected_close_on": d.expected_close_on, "owner_user_id": d.owner_user_id}
+                         for d in soon],
+        "lost_reasons": [{"reason": r, "count": n} for r, n in lost.most_common()],
+    })
+
+
+urlpatterns = [path("summary", summary), *r.urls]

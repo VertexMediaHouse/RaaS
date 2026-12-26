@@ -1,13 +1,14 @@
-// Message templates for WhatsApp and SMS. Submitting to Meta or a DLT portal is to verify: "Submit" only marks it pending.
+// Message templates for WhatsApp and SMS. On a WhatsApp number connected to Meta, Submit sends it to Meta for review and
+// Meta's answer comes back by webhook (or Sync). SMS: the DLT portal is outside RaaS; Submit only marks it pending.
 import { useRef, useState } from 'react';
-import { type ChannelAccount, type Template, api, currentTenant, useList } from '../../api';
+import { type ChannelAccount, type Template, type WhatsAppStatus, api, currentTenant, gapCount, useApi, useList } from '../../api';
 import { CHANNEL_LABEL, DemoStrip, ErrorNote, Field, Modal, PageHeader, btn, inputCls } from '../../ui';
 
-const STATUS: Record<string, string> = { draft: 'Draft', pending: 'Waiting for approval', approved: 'Approved', rejected: 'Rejected' };
-const LANGS: Record<string, string> = { en: 'English', hi: 'Hindi', gu: 'Gujarati' };
+const STATUS: Record<string, string> = { draft: 'Draft', pending: 'Waiting for approval', approved: 'Approved', rejected: 'Rejected',
+  paused: 'Paused by Meta', disabled: 'Disabled by Meta' };
+const LANGS: Record<string, string> = { en: 'English', en_US: 'English (US)', en_GB: 'English (UK)', hi: 'Hindi', gu: 'Gujarati' };
 const CATEGORIES = ['marketing', 'utility'];
 // {{1}}, {{2}}… in the body are the fill-ins. `variables[i]` says what {{i+1}} is (Name, Date…).
-const highest = (body: string) => Math.max(0, ...[...body.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1])));
 const FILL_INS = ['Name', 'Date', 'Time', 'Amount', 'Business name'];
 const SAMPLE: Record<string, string> = { Name: 'Ravi', Date: '28 Dec', Time: '10:30 am', Amount: '₹1,500' };
 /** The message as a customer would read it, with sample values in the gaps. */
@@ -25,7 +26,7 @@ function TemplateForm({ t, accounts, onClose, onSaved }: { t?: Template; account
   const box = useRef<HTMLTextAreaElement>(null);
   const sms = accounts.find((a) => a.id === f.channel_account)?.channel === 'sms';
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
-  const gaps = highest(f.body);
+  const gaps = gapCount(f.body);
   const named = Array.from({ length: gaps }, (_, i) => labels[i] || `Fill-in ${i + 1}`);
   /** Put the next {{n}} where the cursor is, and remember what it stands for. */
   const insert = (label: string) => {
@@ -40,7 +41,7 @@ function TemplateForm({ t, accounts, onClose, onSaved }: { t?: Template; account
     <Modal title={t ? `Edit ${t.name}` : 'New template'} onClose={onClose}>
       <div className="flex flex-col gap-3.5">
         {error && <ErrorNote message={error} />}
-        {t && t.provider_status !== 'draft' && <p className="text-[12.5px] text-ink-soft">Changing an approved template sends it back to draft.</p>}
+        {t && t.provider_status !== 'draft' && <p className="text-[12.5px] text-ink-soft">Changing the words sends it back to draft. Meta keeps the name of a submitted template, so give the new version a new name.</p>}
         <div className="grid gap-3.5 sm:grid-cols-2">
           <Field label="Send from">
             <select value={f.channel_account} onChange={set('channel_account')} className={inputCls}>
@@ -76,18 +77,28 @@ function TemplateForm({ t, accounts, onClose, onSaved }: { t?: Template; account
 export default function Templates() {
   const accounts = useList<ChannelAccount>('/marketing/channel-accounts?channel=whatsapp,sms').data ?? [];
   const list = useList<Template>('/marketing/templates?limit=200');
+  const meta = useApi<WhatsAppStatus>('/marketing/whatsapp/status').data;
+  const live = meta?.numbers?.filter((n) => n.live) ?? [];
   const [editing, setEditing] = useState<Template | 'new' | null>(null);
   const [error, setError] = useState<string>();
+  const [synced, setSynced] = useState<string>();
   const acct = (id: string) => accounts.find((a) => a.id === id);
   const act = (p: Promise<unknown>) => p.then(() => { setError(undefined); list.reload(); }, (e: Error) => setError(e.message));
   return (
     <div className="min-h-0 flex-1 overflow-y-auto pb-10">
       <PageHeader breadcrumb="Marketing" title="Templates"
         sub="WhatsApp needs an approved template to message people who have not written to you in 24 hours. SMS in India needs a DLT-registered one.">
+        {live.length > 0 && (
+          <button type="button" className={btn.ghost} onClick={() => act(api<{ updated: number; added: number }>('/marketing/whatsapp/templates/sync', { method: 'POST' })
+            .then((r) => setSynced(`${r.updated} updated, ${r.added} added from Meta.`)))}>Sync from Meta</button>
+        )}
         <button type="button" className={btn.primary} disabled={!accounts.length} onClick={() => setEditing('new')}>New template</button>
       </PageHeader>
-      <DemoStrip connect={!accounts.length}>Submit marks a template waiting here; sending it to Meta or your DLT portal is not built yet.</DemoStrip>
+      {!live.length && (
+        <DemoStrip connect={!accounts.length}>Connect your WhatsApp number to Meta (WhatsApp page) and Submit sends templates to Meta for review. Until then they wait here.</DemoStrip>
+      )}
       {(error ?? list.error) && <ErrorNote message={(error ?? list.error)!} />}
+      {synced && <p role="status" className="px-6 pb-3 text-[13px] text-ink-soft lg:px-8">{synced}</p>}
       <div className="px-6 lg:px-8">
         <section aria-label="Templates" className="overflow-x-auto rounded-[14px] border border-line bg-surface">
           {list.data?.length === 0 && <p className="p-6 text-[13px] text-ink-soft">No templates yet.</p>}
@@ -100,7 +111,10 @@ export default function Templates() {
                     <th scope="row"><span className="font-medium">{t.name}</span><span className="block max-w-[320px] truncate text-[12px] font-normal text-ink-soft">{t.body}</span></th>
                     <td>{CHANNEL_LABEL[acct(t.channel_account)?.channel ?? ''] ?? '—'}</td>
                     <td>{LANGS[t.language] ?? t.language}</td>
-                    <td>{STATUS[t.provider_status] ?? t.provider_status}</td>
+                    <td>
+                      {STATUS[t.provider_status] ?? t.provider_status}
+                      {t.rejection_reason && <span className="block max-w-[220px] text-[12px] text-danger">{t.rejection_reason}</span>}
+                    </td>
                     <td className="num">{t.dlt_template_id || '—'}</td>
                     <td className="whitespace-nowrap text-right">
                       {(t.provider_status === 'draft' || t.provider_status === 'rejected') && (

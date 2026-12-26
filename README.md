@@ -10,7 +10,7 @@ A multi-tenant business operating system, India first (GST, INR). One platform r
 
 ## Stack
 
-- **Server** (`server/`): Django + Django REST Framework on Postgres 17 (Supabase in production). Every tenant table uses row-level security.
+- **Server** (`server/`): Django + Django REST Framework on Postgres 17 (Neon in production, see Deploy). Every tenant table uses row-level security.
 - **Web** (`client/web/`): React 19, TypeScript, Vite, Tailwind 4.
 - **Auth**: phone codes through Supabase (JWTs verified by Django), or Continue with Google (Django session cookie).
 
@@ -25,12 +25,13 @@ A multi-tenant business operating system, India first (GST, INR). One platform r
 
    | Group | Variables |
    |---|---|
-   | Django | `DJANGO_SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `NUM_PROXIES` |
+   | Django | `DJANGO_SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `NUM_PROXIES`, `PROXY_SECRET` (shared with the Cloudflare Worker) |
    | Database | `DATABASE_URL` (app role), `DATABASE_URL_OWNER` (owner role, backend only) |
    | Auth | `SUPABASE_JWKS_URL`, `SUPABASE_JWT_SECRET`, `SUPABASE_JWT_AUDIENCE`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `DEV_AUTH` |
    | Google login | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `FRONTEND_URL`, `JWT_SECRET`, `VITE_BACKEND_URL` (web app; empty in dev) |
    | Encryption | `RAAS_ENCRYPTION_KEY` (Fernet key for stored connection secrets) |
    | Google Business and Ads | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI`, `GOOGLE_FRONTEND_RETURN_URL` |
+   | WhatsApp (Meta) | `WHATSAPP_APP_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_CONFIG_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_GRAPH_VERSION` (default `v27.0`) |
    | Assistant | `ANTHROPIC_API_KEY` (or `ant auth login`, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart), `ASSISTANT_MODEL` (default `claude-opus-5-6`) |
 
 2. Install dependencies:
@@ -76,6 +77,22 @@ Open http://localhost:5173. The dev server sends `/api` and `/auth` to port 8000
 cd server && .venv/Scripts/python -m pytest
 cd client && pnpm test && pnpm typecheck
 ```
+
+## Deploy (free plans)
+
+Web and API share one Cloudflare Worker address; the API runs on Render and the database on Neon. Why and the limits:
+docs/DECISIONS.md, "Hosting on free plans".
+
+1. **Neon** (neon.com): create a project in AWS Singapore (Postgres 17), set the compute to 0.25 CU, and run
+   `server/scripts/neon_setup.sql` in its SQL editor with your own passwords. Build `DATABASE_URL` (raas_app) and
+   `DATABASE_URL_OWNER` (raas_owner) from the direct connection string.
+2. **Render** (render.com): New > Blueprint, pick this repo; it reads `render.yaml`. Fill in `DATABASE_URL`,
+   `DATABASE_URL_OWNER`, `PROXY_SECRET` (any long random string), `FRONTEND_URL` (the Worker's address) and
+   `RAAS_ENCRYPTION_KEY` (`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`).
+   Add the other variables above as needed. The build migrates the database.
+3. **Cloudflare**: set `API_ORIGIN` in `client/wrangler.jsonc` to the Render address if it differs, add the secret
+   (`cd client && npx wrangler secret put PROXY_SECRET`, same value as on Render), and push; Workers Builds deploys.
+4. Open the Worker's address. `https://<worker>/api/health` should answer `{"status": "ok", "db": true}`.
 
 ## Rules for contributors
 

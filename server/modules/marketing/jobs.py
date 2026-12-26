@@ -5,6 +5,7 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
+from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -15,7 +16,10 @@ from core.notify import admins, notify
 
 from . import google_ads, google_client as gc
 from .google_views import _get_google_connection, _get_valid_token, ads_session, gbp_v4
-from .models import AdCampaign, AdMetric, ChannelAccount, PostTarget, Review
+from rest_framework.exceptions import ValidationError
+
+from .models import AdCampaign, AdMetric, Campaign, ChannelAccount, Message, PostTarget, Review
+from .services import deliver, live, start_campaign
 
 log = logging.getLogger(__name__)
 HOUR = timedelta(hours=1)
@@ -210,3 +214,28 @@ def google_conversions(tenant_id, now):
                body=f"{len(events)} bookings from ad clicks: {e}")
     acc.settings = {**acc.settings, "conversions_until": done[-1].occurred_at.isoformat()}
     acc.save(update_fields=["settings"])
+
+
+OUTBOX_BATCH = 200  # ponytail: sequential sends, about 200 per tick per number; parallel sends when bulk lists grow
+
+
+@every("marketing.whatsapp_outbox")
+def whatsapp_outbox(tenant_id, now):
+    """Bulk messages on connected WhatsApp numbers: start scheduled ones that are due, send queued messages, close
+    finished ones. A scheduled one that can no longer go (template paused, gaps empty) is cancelled with the reason."""
+    for c in Campaign.objects.filter(status="scheduled", scheduled_at__lte=now, channel_account__channel="whatsapp").select_related(
+            "channel_account__connection", "template", "segment"):
+        if not live(c.channel_account):
+            continue
+        try:
+            with transaction.atomic():
+                start_campaign(c)
+        except ValidationError as e:
+            c.status, c.counts = "cancelled", {**c.counts, "error": str(e.detail)}
+            c.save(update_fields=["status", "counts", "updated_at"])
+    for acc in ChannelAccount.objects.filter(channel="whatsapp", status="active").select_related("connection"):
+        if creds := live(acc):
+            for m in (Message.objects.filter(conversation__channel_account=acc, direction="out", status="queued", raw__has_key="send")
+                      .select_related("conversation__contact", "conversation__channel_account").order_by("created_at")[:OUTBOX_BATCH]):
+                deliver(m, creds)
+    Campaign.objects.filter(status="sending").exclude(recipients__status="pending").update(status="done", updated_at=now)

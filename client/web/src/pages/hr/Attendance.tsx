@@ -1,227 +1,163 @@
-// Generated from docs/designs by scripts/design2tsx.py. Sample data from the designs; src/mock.tsx makes
-// the buttons work on it. Wire to the API by hand, then remove this screen from SCREENS in the script.
-import { Mock } from '../../mock';
+import { CalendarCheck } from 'lucide-react';
+import { useState } from 'react';
+import { api } from '../../api';
+import { shortDate, time } from '../../format';
+import { Chip, DataTable, FilterSelect, FormError, Panel, iso, plural, td, tdNum, today, useRun } from '../../kit';
+import { Empty, ErrorNote, Loading, PageHeader, SegmentedTabs, btn } from '../../ui';
+import { type Attendance as Att, type Employee, type Leave, dayStatus, hm, hours, onLeave, useHr, where } from './shared';
+
+const TABS = ['Today', 'This week', 'This month'] as const;
+type Tab = (typeof TABS)[number];
+const MARK: [string, string][] = [['present', 'Present'], ['half_day', 'Half day'], ['absent', 'Absent']];
+
+function range(tab: Tab, now = new Date()) {
+  const start = new Date(now);
+  if (tab === 'This week') start.setDate(now.getDate() - ((now.getDay() + 6) % 7)); // from Monday
+  if (tab === 'This month') start.setDate(1);
+  return { from: iso(start), to: iso(now) };
+}
+const days = (from: string, to: string) => {
+  const out: string[] = [];
+  for (const d = new Date(`${from}T00:00`); iso(d) <= to; d.setDate(d.getDate() + 1)) out.push(iso(d));
+  return out;
+};
+const leaveWhen = (l: Leave) => `${l.half_day ? 'Half day' : l.leave_type_name} · ${l.from_day === l.to_day ? shortDate(l.from_day) : `${shortDate(l.from_day)} to ${shortDate(l.to_day)}`}`;
 
 export default function Attendance() {
+  const [tab, setTab] = useState<Tab>('Today');
+  const [dept, setDept] = useState('all');
+  const day = today();
+  const { from, to } = range(tab);
+  const { employees, departments, attendance, leave, holidays, reload } = useHr(from, to);
+  const { run, busy, error } = useRun(reload);
+
+  const depts = departments.data ?? [];
+  const people = (employees.data ?? []).filter((e) => e.status !== 'exited' && (dept === 'all' || e.department === dept));
+  const rows = attendance.data ?? [];
+  const leaves = leave.data ?? [];
+  const off = new Set((holidays.data ?? []).filter((h) => !h.optional).map((h) => h.day));
+  const holiday = holidays.data?.find((h) => h.day === day && !h.optional);
+  const deptName = (e: Employee) => depts.find((d) => d.id === e.department)?.name ?? '';
+  const todayOf = (e: Employee) => rows.find((a) => a.employee === e.id && a.day === day);
+  const status = (e: Employee) => dayStatus(todayOf(e), onLeave(leaves, e.id, day), holiday, true);
+  const count = (label: string) => people.filter((e) => status(e)[0] === label).length;
+  const pending = leaves.filter((l) => l.status === 'pending').sort((a, b) => a.from_day.localeCompare(b.from_day));
+  const upcoming = (holidays.data ?? []).filter((h) => h.day >= day).slice(0, 4);
+
+  const mark = (e: Employee, value: string) => run(() => {
+    const a = todayOf(e);
+    return a ? api(`/hrms/attendance/${a.id}`, { method: 'PATCH', body: { status: value } })
+      : api('/hrms/attendance', { method: 'POST', body: { employee: e.id, day, status: value, source: 'manual' } });
+  });
+  const decide = (l: Leave, ok: boolean) => run(() => (l.approval_id
+    ? api(`/approvals/${l.approval_id}/decide`, { method: 'POST', body: { status: ok ? 'approved' : 'rejected' } })
+    : api(`/hrms/leave-requests/${l.id}/${ok ? 'approve' : 'reject'}`, { method: 'POST' })));
+
+  const totals = (e: Employee) => {
+    const mine = rows.filter((a) => a.employee === e.id);
+    const leaveDays = days(from, to).filter((d) => !off.has(d) && onLeave(leaves, e.id, d) && !mine.some((a) => a.day === d)).length;
+    return {
+      present: mine.filter((a) => a.status === 'present').length, half: mine.filter((a) => a.status === 'half_day').length,
+      absent: mine.filter((a) => a.status === 'absent').length, leave: leaveDays + mine.filter((a) => a.status === 'leave').length,
+      minutes: mine.reduce((n, a) => n + (hours(a) ?? 0), 0),
+    };
+  };
+
   return (
-    <Mock className="dz min-h-0 flex-1 overflow-y-auto">
-      <div style={{ display: "flex", flexDirection: "column", gap: "20px", padding: "28px 32px 40px", minWidth: "0" }}>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", gap: "16px" }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-            <span style={{ fontSize: "12.5px", fontWeight: "500", color: "#6E6963" }}>HR</span>
-            <h1 style={{ margin: "0", fontWeight: "600", fontSize: "30px", letterSpacing: "-0.02em" }}>{"Attendance & leave"}</h1>
-            <p style={{ margin: "0", fontSize: "14px", color: "#5F5B55" }}>
-              Staff check in from the app with a selfie and location. Leave is approved in one tap.
-            </p>
+    <div className="min-h-0 flex-1 overflow-y-auto pb-10">
+      <PageHeader title="Attendance and leave" breadcrumb="HR" sub="Check-ins from the app, marked days, leave and holidays.">
+        <SegmentedTabs options={TABS} value={tab} onChange={setTab} />
+      </PageHeader>
+      {employees.error && <ErrorNote message={employees.error} />}
+      {!employees.data || !attendance.data ? !employees.error && <Loading /> : (
+        <div className="grid items-start gap-5 px-6 lg:px-8 xl:grid-cols-[minmax(0,2fr)_minmax(300px,1fr)]">
+          <div className="min-w-0 space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <FilterSelect label="Department" value={dept} onChange={setDept} options={[['all', 'All'], ...depts.map((d): [string, string] => [d.id, d.name])]} />
+              {tab === 'Today' && <span className="ml-auto text-[13px] text-ink-soft">
+                {holiday ? `${holiday.name} · ` : ''}{count('Present') + count('Half day')} present · {count('On leave') + count('Half day leave')} on leave · {count('Not in yet')} not in yet
+              </span>}
+            </div>
+            <Panel title={tab === 'Today' ? `Attendance · ${new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}` : `Attendance · ${shortDate(from)} to ${shortDate(to)}`} flush>
+              {!people.length ? <Empty icon={<CalendarCheck className="size-5" />} title="Nobody here">Add employees in HR &gt; Employees.</Empty> : tab === 'Today' ? (
+                <DataTable head={['Employee', 'In, out', 'Where', 'Status', '>Hours', 'Mark']} minWidth={700}>
+                  {people.map((e) => {
+                    const a: Att | undefined = todayOf(e);
+                    const [label, tone] = status(e);
+                    return (
+                      <tr key={e.id}>
+                        <td className={td}><span className="font-medium">{e.name}</span><span className="block text-xs text-ink-soft">{deptName(e)}</span></td>
+                        <td className={`${td} whitespace-nowrap`}>{a?.check_in_at ? `${time(a.check_in_at)} – ${a.check_out_at ? time(a.check_out_at) : ''}` : '–'}</td>
+                        <td className={td}>{a ? where(a) : '–'}</td>
+                        <td className={`${td} whitespace-nowrap`}><Chip tone={tone}>{label}</Chip></td>
+                        <td className={`${tdNum} whitespace-nowrap`}>{a ? hm(hours(a)) : '–'}</td>
+                        <td className={td}>
+                          <select aria-label={`Mark ${e.name}`} value="" disabled={busy} onChange={(ev) => ev.target.value && mark(e, ev.target.value)}
+                            className="rounded-lg border border-line bg-surface px-2 py-1 text-xs">
+                            <option value="">Mark…</option>
+                            {MARK.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                          </select>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </DataTable>
+              ) : (
+                <DataTable head={['Employee', '>Present', '>Half days', '>On leave', '>Absent', '>Hours']} minWidth={640}>
+                  {people.map((e) => {
+                    const t = totals(e);
+                    return (
+                      <tr key={e.id}>
+                        <td className={td}><span className="font-medium">{e.name}</span><span className="block text-xs text-ink-soft">{deptName(e)}</span></td>
+                        <td className={tdNum}>{t.present}</td>
+                        <td className={tdNum}>{t.half}</td>
+                        <td className={tdNum}>{t.leave}</td>
+                        <td className={`${tdNum} ${t.absent ? 'text-danger' : ''}`}>{t.absent}</td>
+                        <td className={`${tdNum} whitespace-nowrap`}>{hm(t.minutes)}</td>
+                      </tr>
+                    );
+                  })}
+                </DataTable>
+              )}
+            </Panel>
+            <FormError message={error} />
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-            <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "44px", padding: "0 16px", borderRadius: "10px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "13.5px", whiteSpace: "nowrap", cursor: "pointer" }}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14" />
-              </svg>
-              Download month
-            </button>
+
+          <div className="space-y-5">
+            <Panel title="Leave requests" right={<span>{pending.length ? `${pending.length} waiting` : 'none waiting'}</span>}>
+              {pending.length ? (
+                <ul className="divide-y divide-line">
+                  {pending.map((l) => (
+                    <li key={l.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
+                      <div className="text-[13px]">
+                        <p className="font-medium">{l.employee_name}</p>
+                        <p className="text-ink-soft">{leaveWhen(l)} · {plural(Number(l.days), 'day')}</p>
+                        {l.reason && <p className="mt-1">{l.reason}</p>}
+                      </div>
+                      <div className="flex gap-2">
+                        <button type="button" className={btn.ghost} disabled={busy} onClick={() => decide(l, false)} aria-label={`Reject ${l.employee_name}`}>Reject</button>
+                        <button type="button" className={btn.dark} disabled={busy} onClick={() => decide(l, true)} aria-label={`Approve ${l.employee_name}`}>Approve</button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="text-[13px] text-ink-soft">Requests from the app show here.</p>}
+            </Panel>
+            <Panel title="Holidays">
+              {upcoming.length ? (
+                <ul className="space-y-2.5 text-[13px]">
+                  {upcoming.map((h) => (
+                    <li key={h.id} className="flex items-baseline justify-between gap-3">
+                      <span><span className="num inline-block w-14 font-medium">{shortDate(h.day)}</span>{h.name}{h.optional ? ' (optional)' : ''}</span>
+                      <span className="text-xs text-ink-soft">{new Date(`${h.day}T00:00`).toLocaleDateString('en-IN', { weekday: 'long' })}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="text-[13px] text-ink-soft">No holidays ahead.</p>}
+            </Panel>
           </div>
         </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
-            <div role="group" aria-label="Range" style={{ display: "flex", padding: "3px", border: "1px solid #E2DED7", borderRadius: "10px", background: "#FFFFFF" }}>
-              <button aria-pressed="true" style={{ minHeight: "36px", padding: "0 12px", border: "0", borderRadius: "7px", background: "#141414", fontFamily: "inherit", fontSize: "13px", fontWeight: "500", color: "#FFFFFF", cursor: "pointer" }}>Today</button>
-              <button style={{ minHeight: "36px", padding: "0 12px", border: "0", borderRadius: "7px", background: "transparent", fontFamily: "inherit", fontSize: "13px", color: "#5F5B55", cursor: "pointer" }}>This week</button>
-              <button style={{ minHeight: "36px", padding: "0 12px", border: "0", borderRadius: "7px", background: "transparent", fontFamily: "inherit", fontSize: "13px", color: "#5F5B55", cursor: "pointer" }}>This month</button>
-            </div>
-            <button style={{ display: "inline-flex", alignItems: "center", gap: "6px", minHeight: "36px", padding: "0 12px", border: "1px solid #E2DED7", borderRadius: "999px", background: "#FFFFFF", fontFamily: "inherit", fontSize: "13px", cursor: "pointer" }}>
-              <span style={{ color: "#6E6963" }}>Department</span>
-              {" All"}
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#6E6963" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
-                <path d="M6 9l6 6 6-6" />
-              </svg>
-            </button>
-            <span style={{ marginLeft: "auto", fontSize: "13px", color: "#5F5B55" }}>15 present · 1 late · 2 on leave</span>
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 360px", gap: "16px", alignItems: "start" }}>
-            <section aria-labelledby="attendance-h33" style={{ display: "flex", flexDirection: "column", gap: "0px", padding: "0", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px", overflow: "hidden", minWidth: "0" }}>
-              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px", padding: "18px 22px 14px" }}>
-                <h2 id="attendance-h33" style={{ margin: "0", fontSize: "18px", fontWeight: "600" }}>Attendance · Tue 16 Dec</h2>
-              </div>
-              <div style={{ overflowX: "auto" }}>
-                <table className="t" style={{ minWidth: "760px" }}>
-                  <thead>
-                    <tr>
-                      <th scope="col" style={{ width: "26%" }}>Employee</th>
-                      <th scope="col" style={{ width: "13%" }}>Check in</th>
-                      <th scope="col" style={{ width: "13%" }}>Check out</th>
-                      <th scope="col" style={{ width: "22%" }}>Where</th>
-                      <th scope="col" style={{ width: "14%" }}>Status</th>
-                      <th scope="col" style={{ width: "12%", textAlign: "right" }}>Hours</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>Priya Shah</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>Sales</span>
-                        </div>
-                      </th>
-                      <td>9:28 AM</td>
-                      <td>—</td>
-                      <td>Office · selfie ✓</td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Present</span>
-                      </td>
-                      <td style={{ textAlign: "right" }}>2 h 32 m</td>
-                    </tr>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>Mehul Joshi</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>Sales</span>
-                        </div>
-                      </th>
-                      <td>9:35 AM</td>
-                      <td>—</td>
-                      <td>Field · Maninagar</td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E2EEF8", color: "#1F5785", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Field visit</span>
-                      </td>
-                      <td style={{ textAlign: "right" }}>2 h 25 m</td>
-                    </tr>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>Anil Kothari</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>Accounts</span>
-                        </div>
-                      </th>
-                      <td>9:30 AM</td>
-                      <td>—</td>
-                      <td>Office · selfie ✓</td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Present</span>
-                      </td>
-                      <td style={{ textAlign: "right" }}>2 h 30 m</td>
-                    </tr>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>Sameer Malek</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>Warehouse</span>
-                        </div>
-                      </th>
-                      <td>9:48 AM</td>
-                      <td>—</td>
-                      <td>Godown 1 · selfie ✓</td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FFE3DC", color: "#A42C16", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Late</span>
-                      </td>
-                      <td style={{ textAlign: "right" }}>2 h 12 m</td>
-                    </tr>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>Jignesh Patel</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>Warehouse</span>
-                        </div>
-                      </th>
-                      <td>9:21 AM</td>
-                      <td>—</td>
-                      <td>Godown 1 · selfie ✓</td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Present</span>
-                      </td>
-                      <td style={{ textAlign: "right" }}>2 h 39 m</td>
-                    </tr>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>Ritu Desai</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>Sales</span>
-                        </div>
-                      </th>
-                      <td>—</td>
-                      <td>—</td>
-                      <td>—</td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FBEFD2", color: "#7A5300", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>On leave</span>
-                      </td>
-                      <td style={{ textAlign: "right" }}>—</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </section>
-            <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-              <section aria-labelledby="attendance-h31" style={{ display: "flex", flexDirection: "column", gap: "0px", padding: "22px", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px", overflow: "hidden", minWidth: "0" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
-                  <h2 id="attendance-h31" style={{ margin: "0", fontSize: "18px", fontWeight: "600" }}>Leave requests</h2>
-                  <div style={{ fontSize: "12.5px", color: "#6E6963", display: "flex", alignItems: "center", gap: "8px" }}>2 waiting</div>
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: "10px", padding: "14px 0", borderTop: "1px solid #EEEBE6" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <span style={{ width: "32px", height: "32px", flex: "none", borderRadius: "50%", background: "#F1EEE9", color: "#4A4641", display: "grid", placeItems: "center", fontSize: "10.9px", fontWeight: "600" }}>JP</span>
-                    <div style={{ flex: "1", display: "flex", flexDirection: "column", gap: "2px" }}>
-                      <span style={{ fontSize: "14px", fontWeight: "600" }}>Jignesh Patel</span>
-                      <span style={{ fontSize: "12.5px", color: "#5F5B55" }}>Casual leave · 22–23 Dec</span>
-                    </div>
-                  </div>
-                  <span style={{ fontSize: "13px", color: "#2E2C29" }}>Family function in Mehsana.</span>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-                    <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Reject</button>
-                    <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #141414", background: "#141414", color: "#FFFFFF", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Approve</button>
-                  </div>
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: "10px", padding: "14px 0", borderTop: "1px solid #EEEBE6" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <span style={{ width: "32px", height: "32px", flex: "none", borderRadius: "50%", background: "#EDE6DC", color: "#5A4A36", display: "grid", placeItems: "center", fontSize: "10.9px", fontWeight: "600" }}>MJ</span>
-                    <div style={{ flex: "1", display: "flex", flexDirection: "column", gap: "2px" }}>
-                      <span style={{ fontSize: "14px", fontWeight: "600" }}>Mehul Joshi</span>
-                      <span style={{ fontSize: "12.5px", color: "#5F5B55" }}>Half day · 19 Dec, afternoon</span>
-                    </div>
-                  </div>
-                  <span style={{ fontSize: "13px", color: "#2E2C29" }}>Bank work.</span>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-                    <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Reject</button>
-                    <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #141414", background: "#141414", color: "#FFFFFF", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Approve</button>
-                  </div>
-                </div>
-              </section>
-              <section aria-labelledby="attendance-h32" style={{ display: "flex", flexDirection: "column", gap: "4px", padding: "22px", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px", overflow: "hidden", minWidth: "0" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
-                  <h2 id="attendance-h32" style={{ margin: "0", fontSize: "18px", fontWeight: "600" }}>Holidays</h2>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "14px", padding: "9px 0" }}>
-                  <span style={{ flex: "none", display: "flex" }}>
-                    <span style={{ width: "40px", fontWeight: "600" }}>25 Dec</span>
-                  </span>
-                  <div style={{ flex: "1", minWidth: "0", display: "flex", flexDirection: "column", gap: "2px" }}>
-                    <span style={{ fontSize: "14px", fontWeight: "500" }}>Christmas</span>
-                    <span style={{ fontSize: "12.5px", color: "#5F5B55" }}>Thursday</span>
-                  </div>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "14px", padding: "9px 0", borderTop: "1px solid #EEEBE6" }}>
-                  <span style={{ flex: "none", display: "flex" }}>
-                    <span style={{ width: "40px", fontWeight: "600" }}>14 Jan</span>
-                  </span>
-                  <div style={{ flex: "1", minWidth: "0", display: "flex", flexDirection: "column", gap: "2px" }}>
-                    <span style={{ fontSize: "14px", fontWeight: "500" }}>Makar Sankranti</span>
-                    <span style={{ fontSize: "12.5px", color: "#5F5B55" }}>Wednesday</span>
-                  </div>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "14px", padding: "9px 0", borderTop: "1px solid #EEEBE6" }}>
-                  <span style={{ flex: "none", display: "flex" }}>
-                    <span style={{ width: "40px", fontWeight: "600" }}>26 Jan</span>
-                  </span>
-                  <div style={{ flex: "1", minWidth: "0", display: "flex", flexDirection: "column", gap: "2px" }}>
-                    <span style={{ fontSize: "14px", fontWeight: "500" }}>Republic Day</span>
-                    <span style={{ fontSize: "12.5px", color: "#5F5B55" }}>Monday</span>
-                  </div>
-                </div>
-              </section>
-            </div>
-          </div>
-        </div>
-      </div>
-    </Mock>
+      )}
+    </div>
   );
 }

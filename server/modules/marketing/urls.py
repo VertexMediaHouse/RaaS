@@ -1,7 +1,7 @@
 from django.conf import settings
 from django.urls import path
 
-from . import google_views, views
+from . import google_views, views, whatsapp_views
 
 urlpatterns = [
     path("conversations", views.conversations),
@@ -19,6 +19,12 @@ urlpatterns = [
     path("google/photos", google_views.google_photos),
     path("google/health", google_views.google_health),
     path("google/disconnect", google_views.google_disconnect),
+    path("whatsapp/webhook", whatsapp_views.webhook),
+    path("whatsapp/data-deletion", whatsapp_views.data_deletion),
+    path("whatsapp/status", whatsapp_views.status),
+    path("whatsapp/connect", whatsapp_views.connect),
+    path("whatsapp/disconnect", whatsapp_views.disconnect),
+    path("whatsapp/templates/sync", whatsapp_views.templates_sync),
     path("review-requests", views.ask_review),
     path("summary", views.summary),
     *views.r.urls,

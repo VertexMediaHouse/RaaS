@@ -125,6 +125,23 @@ def test_purchase_bill_from_other_state_is_igst_and_in_gst_summary(books):
     assert "708.00" in csv and csv.count("\n") == 1 + 3 + 4  # header, bill (payable, purchases, IGST), invoice (4 lines)
 
 
+def test_accounting_summary(books):
+    a, ua, c, buyer, vendor, acc, item = books
+    inv = post(c, invoice(c, buyer, item, issued_on="2026-06-01", due_on="2026-06-15"))  # long overdue
+    post(c, invoice(c, buyer, item, due_on="2099-01-01"))
+    post(c, invoice(c, vendor, item, kind="purchase_bill"))
+    c.post("/api/accounting/payments", {"direction": "in", "contact": str(buyer.id), "paid_on": DAY, "amount_paise": 10000,
+                                        "mode": "upi", "account": acc["bank"],
+                                        "allocations": [{"document": inv["id"], "amount_paise": 10000}]}, format="json")
+    check_now()
+    s = c.get("/api/accounting/summary?from=2026-12-01&to=2026-12-31").json()
+    assert s["moved"] == {"in": 10000, "out": 0} and s["moved_before"] == {"in": 0, "out": 0}
+    assert s["receivable"] == {"due_paise": 23600 * 2 - 10000, "documents": 2, "overdue": 1, "overdue_paise": 13600}
+    assert s["payable"]["due_paise"] == 14160 and s["cash_paise"] == 10000 and s["to_review"] == 0
+    assert len(s["by_month"]) == 6
+    assert client_for(uuid.uuid4(), a).get("/api/accounting/summary").status_code == 403
+
+
 def test_books_lock(books):
     a, ua, c, buyer, _, acc, item = books
     doc = invoice(c, buyer, item)

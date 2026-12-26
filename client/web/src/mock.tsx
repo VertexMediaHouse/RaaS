@@ -8,7 +8,7 @@
  */
 import { type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { initials } from './format';
-import { Field, Modal, btn, inputCls } from './ui';
+import { DemoStrip, Field, Modal, btn, inputCls } from './ui';
 
 type Kind = 'text' | 'date' | 'number' | 'tel' | 'email' | 'textarea' | 'select';
 export type Spec = { label: string; type?: Kind; options?: string[]; value?: string; required?: boolean };
@@ -186,7 +186,8 @@ const SAY: Record<string, string> = {
 
 type Ctx = { b: HTMLButtonElement; label: string; item: Element | null; root: HTMLElement; table: HTMLTableElement | null };
 
-export function Mock({ className, children }: { className: string; children: ReactNode }) {
+/** `note`: say on the page that it shows the design's sample data (off inside the phone frames of the mobile preview). */
+export function Mock({ className, children, note = true }: { className: string; children: ReactNode; note?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState<(Form & { key: number }) | null>(null);
@@ -553,7 +554,14 @@ export function Mock({ className, children }: { className: string; children: Rea
 
   return (
     <>
-      <div ref={ref} className={className} onClick={onClick}>{children}</div>
+      <div ref={ref} className={className} onClick={onClick}>
+        {note && (
+          <div className="pt-5">
+            <DemoStrip>Sample data from the design. This screen is not connected to your business yet, so changes here are not saved.</DemoStrip>
+          </div>
+        )}
+        {children}
+      </div>
       <input ref={file} type="file" multiple hidden />
       {form && <FormView key={form.key} form={form} close={() => setForm(null)} />}
       {pop && <Popover pop={pop} close={() => setPop(null)} />}

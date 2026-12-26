@@ -16,10 +16,11 @@ from core.api import TenantViewSet, between, crud, router, serializer_for
 from core.contacts import source_channel
 from core.models import Contact, Result, Tenant, TimelineEvent
 
-from .models import (AdCampaign, AdMetric, Agent, Call, Campaign, CampaignRecipient, ChannelAccount, Consent, Conversation, Message, Post, PostTarget,
+from .models import (AdCampaign, AdMetric, Agent, BotReply, Call, Campaign, CampaignRecipient, ChannelAccount, Consent, Conversation, Message, Post, PostTarget,
                      Review, Segment, Sequence, SequenceStep, Template)
-from . import ads, google_ads, google_client as gc
-from .services import ask_for_review, audience, check_segment_filter, ingest_inbound, send_message
+from . import ads, google_ads, google_client as gc, whatsapp as wa
+from .services import (ask_for_review, audience, check_campaign, check_segment_filter, fill, ingest_inbound, live, send_message, start_campaign,
+                       submit_template)
 
 
 class ConversationSerializer(serializers.ModelSerializer):
@@ -31,13 +32,13 @@ class ConversationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Conversation
         fields = ["id", "contact", "contact_name", "contact_phone", "contact_source", "channel_account", "channel", "status", "last_message_at",
-                  "last_preview", "unread_count", "ai_enabled", "urgent_at", "handover_reason", "assignee_user_id"]
+                  "last_inbound_at", "last_preview", "unread_count", "ai_enabled", "urgent_at", "handover_reason", "assignee_user_id"]
 
 
 class MessageSerializer(serializers.ModelSerializer):
     class Meta:
         model = Message
-        fields = ["id", "direction", "body", "status", "sent_by_user_id", "by_ai", "created_at"]
+        fields = ["id", "direction", "body", "status", "error", "template", "sent_by_user_id", "by_ai", "created_at"]
 
 
 @api_view(["GET"])
@@ -74,6 +75,11 @@ def conversation(request, conversation_id):
 def messages(request, conversation_id):
     conversation = get_object_or_404(Conversation.objects.select_related("contact", "channel_account"), id=conversation_id)
     if request.method == "POST":
+        if template_id := request.data.get("template"):  # {template, params}: the only way to write after 24 hours on WhatsApp
+            template = get_object_or_404(Template, id=template_id, channel_account=conversation.channel_account)
+            params = [str(p) for p in request.data.get("params") or []]
+            msg = send_message(conversation, template=template, params=fill(params, conversation.contact), user_id=request.user.id)
+            return Response(MessageSerializer(msg).data, status=201)
         body = str(request.data.get("body", "")).strip()
         if not body:
             raise serializers.ValidationError({"body": "required"})
@@ -106,30 +112,53 @@ def dev_inbound(request):
     return Response(MessageSerializer(message).data, status=201)
 
 
-# --- Marketing records (tables from docs/DATABASE.md section 6). Sending to providers is not built: every external API
-# (WhatsApp, Meta, Gmail, voice) stays "to verify" in docs/DECISIONS.md. These APIs store and report what the screens show.
+# --- Marketing records (tables from docs/DATABASE.md section 6). WhatsApp sends through Meta once a number is connected
+# (whatsapp.py, whatsapp_views.py); other providers (Instagram, Gmail, voice) stay "to verify" in docs/DECISIONS.md.
 
 r = router()
 r.register("channel-accounts", crud(ChannelAccount, "marketing.channel", exclude=("connection",), filters=("channel", "status"),
                                     ordering="created_at", http_method_names=["get", "head", "options"]))
-class TemplateSerializer(serializer_for(Template, read_only=("external_id",))):
-    """People may only draft or submit. Approved/rejected comes from the provider (to verify). Editing the words of a
-    submitted or approved template sends it back to draft: the provider approved the old words."""
+class TemplateSerializer(serializer_for(Template, read_only=("external_id", "rejection_reason"))):
+    """People may only draft or submit. Submitting (provider_status=pending) on a WhatsApp number connected to Meta sends
+    it to Meta for review; Meta's answer arrives by webhook or Sync. Editing the words of a submitted or approved
+    template sends it back to draft: Meta approved the old words."""
     WORDS = ("name", "language", "category", "body")
 
     def validate_provider_status(self, v):
         if v not in ("draft", "pending"):
-            raise serializers.ValidationError("Only the provider approves or rejects a template")
+            raise serializers.ValidationError("Only Meta approves or rejects a template")
         return v
+
+    def create(self, data):
+        t = super().create(data)
+        return submit_template(t) if t.provider_status == "pending" else t
 
     def update(self, t, data):
         if "provider_status" not in data and any(k in data and data[k] != getattr(t, k) for k in self.WORDS):
             data["provider_status"] = "draft"
-        return super().update(t, data)
+        if any(k in data and data[k] != getattr(t, k) for k in ("name", "language")):
+            t.external_id = ""  # a new name or language is a new template on Meta
+        submit = data.get("provider_status") == "pending" and t.provider_status != "pending"
+        if submit and t.external_id:
+            raise serializers.ValidationError({"name": "Meta already has this template. Give the changed one a new name."})
+        t = super().update(t, data)
+        return submit_template(t) if submit else t
 
 
-r.register("templates", crud(Template, "marketing.template", serializer=TemplateSerializer, filters=("channel_account", "provider_status"),
-                             search=("name", "body")))
+class TemplateViewSet(crud(Template, "marketing.template", serializer=TemplateSerializer, filters=("channel_account", "provider_status"),
+                           search=("name", "body"))):
+    def perform_destroy(self, t):
+        """Deleting also deletes it on Meta (Meta then blocks the name for 30 days)."""
+        external_id, name, account = t.external_id, wa.meta_name(t.name), t.channel_account
+        super().perform_destroy(t)
+        if external_id and (creds := live(account)):
+            try:
+                wa.delete_template(account.settings.get("waba_id", ""), creds[1], name=name, template_id=external_id)
+            except wa.WhatsAppError as e:
+                raise serializers.ValidationError({"meta": str(e)}) from None
+
+
+r.register("templates", TemplateViewSet, basename="template")
 class SegmentSerializer(serializer_for(Segment)):
     def validate_filter(self, v):
         return check_segment_filter(v)
@@ -147,6 +176,15 @@ class SegmentViewSet(crud(Segment, "marketing.segment", serializer=SegmentSerial
 r.register("segments", SegmentViewSet, basename="segment")
 class CampaignSerializer(serializer_for(Campaign, read_only=("counts",))):
     channel = serializers.CharField(source="channel_account.channel", read_only=True)
+    delivery = serializers.SerializerMethodField(help_text="Recipients by status: pending, sent, delivered, read, failed")
+
+    def get_delivery(self, c):
+        return dict(c.recipients.values_list("status").annotate(n=Count("id")).values_list("status", "n"))
+
+    def validate_variables(self, v):
+        if not isinstance(v, list) or len(v) > 20 or not all(isinstance(x, str) and len(x) <= 1024 for x in v):
+            raise serializers.ValidationError("A list of up to 20 texts")
+        return v
 
 
 class CampaignViewSet(crud(Campaign, "marketing.campaign", serializer=CampaignSerializer, filters=("kind", "status", "channel_account"),
@@ -156,11 +194,19 @@ class CampaignViewSet(crud(Campaign, "marketing.campaign", serializer=CampaignSe
     @action(detail=True, methods=["post"], verb="edit")
     def send(self, request, pk=None):
         """Approve and send a draft to its segment (or everyone). Only contacts whose latest consent on this channel is
-        opted_in get a row; the rest are counted as skipped. ponytail: demo, no provider send: recipients stay 'pending'
-        until the WhatsApp adapter exists."""
+        opted_in get a row; the rest are counted as skipped. On a number connected to Meta each row gets a queued template
+        message that the outbox job sends; otherwise it is a demo and rows stay 'pending'."""
         campaign = self.get_object()
         if campaign.status not in ("draft", "scheduled"):
             raise serializers.ValidationError({"status": "Only a draft can be sent"})
+        if live(campaign.channel_account):  # connected to Meta: queue template messages; the outbox job sends them
+            check_campaign(campaign)
+            if campaign.scheduled_at and campaign.scheduled_at > timezone.now():
+                campaign.status = "scheduled"
+                campaign.save(update_fields=["status", "updated_at"])
+            else:
+                start_campaign(campaign, request.data.get("contact_ids"), user_id=request.user.id)
+            return Response(self.get_serializer(campaign).data)
         ids, yes, opted_out = audience(campaign.channel_account.channel, campaign.segment.filter if campaign.segment else None,
                                        request.data.get("contact_ids"))
         CampaignRecipient.objects.bulk_create([CampaignRecipient(tenant_id=campaign.tenant_id, campaign=campaign, contact_id=c)
@@ -185,6 +231,33 @@ class AgentSerializer(serializer_for(Agent, read_only=("external_agent_id",))):
         return rules
 
 
+class BotReplySerializer(serializer_for(BotReply)):
+    def validate_keywords(self, v):
+        if not isinstance(v, list) or len(v) > 50 or not all(isinstance(w, str) and 0 < len(w.strip()) <= 60 for w in v):
+            raise serializers.ValidationError("Up to 50 words or phrases, 60 letters each")
+        return [w.strip().lower() for w in v]
+
+    def validate_buttons(self, v):
+        if not isinstance(v, list) or len(v) > 3 or not all(isinstance(b, str) and 0 < len(b.strip()) <= 20 for b in v):
+            raise serializers.ValidationError("Up to 3 buttons, 20 letters each")
+        if len({b.strip().lower() for b in v}) < len(v):
+            raise serializers.ValidationError("Each button needs different words")
+        return [b.strip() for b in v]
+
+    def validate_body(self, v):
+        if len(v) > 1024:
+            raise serializers.ValidationError("WhatsApp allows 1,024 letters with buttons")
+        return v
+
+    def validate(self, d):
+        trigger = d.get("trigger", getattr(self.instance, "trigger", "keyword"))
+        if trigger == "keyword" and not d.get("keywords", getattr(self.instance, "keywords", [])):
+            raise serializers.ValidationError({"keywords": "Add at least one word that starts this reply"})
+        return d
+
+
+r.register("bot-replies", crud(BotReply, "marketing.bot", serializer=BotReplySerializer, filters=("channel_account", "trigger", "enabled"),
+                               ordering=("position", "created_at")))
 r.register("agents", crud(Agent, "marketing.agent", filters=("kind", "enabled"), ordering="created_at", serializer=AgentSerializer))
 r.register("sequence-steps", crud(SequenceStep, "marketing.sequence", filters=("sequence",), ordering="position"))
 r.register("post-targets", crud(PostTarget, "marketing.post", read_only=("external_post_id", "published_at", "error", "metrics"),

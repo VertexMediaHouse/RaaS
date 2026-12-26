@@ -99,6 +99,7 @@ class AttendeeSerializer(serializer_for(Attendee, read_only=("status", "session"
     contact_name = serializers.CharField(source="contact.name", read_only=True)
     contact_phone = serializers.CharField(source="contact.phone", read_only=True)
     starts_at = serializers.DateTimeField(source="session.starts_at", read_only=True)
+    ends_at = serializers.DateTimeField(source="session.ends_at", read_only=True)
     service = serializers.PrimaryKeyRelatedField(source="session.service", read_only=True)
     resource = serializers.PrimaryKeyRelatedField(source="session.resource", read_only=True)  # the doctor's queue
 

@@ -1,313 +1,198 @@
-// Generated from docs/designs by scripts/design2tsx.py. Sample data from the designs; src/mock.tsx makes
-// the buttons work on it. Wire to the API by hand, then remove this screen from SCREENS in the script.
-import { Mock } from '../../mock';
+import { Plus, ShoppingBag, Trash2 } from 'lucide-react';
+import { type FormEvent, useState } from 'react';
+import { type Contact, type Item, type Order, api, useList } from '../../api';
+import { date, inr, shortDate } from '../../format';
+import { Card, Cards, Chip, DataTable, FormError, Panel, plural, td, tdNum, today, useRun } from '../../kit';
+import { Empty, ErrorNote, Field, Loading, Modal, PageHeader, SegmentedTabs, btn, inputAutoCls, inputCls } from '../../ui';
+
+const TABS = ['Open', 'Completed', 'Cancelled', 'All'] as const;
+const OPEN = ['draft', 'confirmed', 'fulfilled'];
+const STATUS: Record<Order['status'], [string, 'good' | 'bad' | 'warn' | 'plain' | 'dark']> = {
+  draft: ['Draft', 'plain'], confirmed: ['To deliver', 'warn'], fulfilled: ['Delivered', 'dark'], completed: ['Completed', 'good'], cancelled: ['Cancelled', 'bad'],
+};
+const PAY = { paid: 'good', partial: 'warn', unpaid: 'bad' } as const;
+const CHANNELS = [['phone', 'Phone'], ['whatsapp', 'WhatsApp'], ['online', 'Online'], ['dealer', 'Dealer'], ['pos', 'Counter']] as const;
+type Doc = { id: string; number: string; ref_id: string | null; status: string };
 
 export default function Orders() {
+  const orders = useList<Order>('/sales/orders?limit=500');
+  const items = useList<Item>('/items?limit=500');
+  const invoices = useList<Doc>('/accounting/documents?kind=sales_invoice&ref_type=sales.order&limit=500'); // empty without Accounts access
+  const [tab, setTab] = useState<(typeof TABS)[number]>('Open');
+  const [openId, setOpenId] = useState<string>();
+  const [adding, setAdding] = useState(false);
+  const reload = () => Promise.all([orders.reload(), invoices.reload()]);
+  const { run, busy, error } = useRun(reload);
+  const [pay, setPay] = useState({ mode: 'upi', rupees: '' });
+
+  const all = orders.data ?? [];
+  const rows = all.filter((o) => tab === 'All' || (tab === 'Open' ? OPEN.includes(o.status) : o.status === tab.toLowerCase()));
+  const o = all.find((x) => x.id === openId) ?? rows[0];
+  const itemName = (id: string) => items.data?.find((i) => i.id === id)?.name ?? 'Item';
+  const invoiceOf = (id: string) => invoices.data?.find((d) => d.ref_id === id && d.status !== 'void');
+  const live = all.filter((x) => x.status !== 'cancelled');
+  const due = (x: Order) => Math.max(0, x.total_paise - x.paid_paise);
+  const month = today().slice(0, 7);
+
+  const act = (verb: 'confirm' | 'fulfil' | 'complete' | 'cancel') => run(() => api(`/sales/orders/${o.id}/${verb}`, { method: 'POST' }));
+  const remove = () => run(() => api(`/sales/orders/${o.id}`, { method: 'DELETE' }));
+  const record = (e: FormEvent) => {
+    e.preventDefault();
+    const amount = pay.rupees ? Math.round(Number(pay.rupees) * 100) : due(o);
+    run(() => api(`/sales/orders/${o.id}/pay`, { method: 'POST', body: { mode: pay.mode, amount_paise: amount } })).then((ok) => ok && setPay({ ...pay, rupees: '' }));
+  };
+
   return (
-    <Mock className="dz min-h-0 flex-1 overflow-y-auto">
-      <div style={{ display: "flex", flexDirection: "column", gap: "20px", padding: "28px 32px 40px", minWidth: "0" }}>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", gap: "16px" }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-            <span style={{ fontSize: "12.5px", fontWeight: "500", color: "#6E6963" }}>Sales</span>
-            <h1 style={{ margin: "0", fontWeight: "600", fontSize: "30px", letterSpacing: "-0.02em" }}>Orders</h1>
-            <p style={{ margin: "0", fontSize: "14px", color: "#5F5B55" }}>
-              From accepted quote to delivery. Stock, invoice and payment update on their own.
-            </p>
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-            <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "44px", padding: "0 16px", borderRadius: "10px", border: "0", background: "#FF4D31", color: "#141414", fontWeight: "600", fontFamily: "inherit", fontSize: "13.5px", whiteSpace: "nowrap", cursor: "pointer" }}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 5v14M5 12h14" />
-              </svg>
-              New order
-            </button>
-          </div>
-        </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(240px, 100%), 1fr))", gap: "16px", alignItems: "start" }}>
-            <div style={{ display: "flex", flexDirection: "column", gap: "8px", padding: "20px", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px" }}>
-              <span style={{ fontSize: "13px", color: "#5F5B55" }}>Orders this month</span>
-              <span style={{ fontSize: "34px", fontWeight: "600", letterSpacing: "-0.02em", lineHeight: "1.1" }}>41</span>
-              <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", fontSize: "12.5px", color: "#5F5B55" }}>₹22.6 L</span>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: "8px", padding: "20px", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px" }}>
-              <span style={{ fontSize: "13px", color: "#5F5B55" }}>To pack</span>
-              <span style={{ fontSize: "34px", fontWeight: "600", letterSpacing: "-0.02em", lineHeight: "1.1" }}>4</span>
-              <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", fontSize: "12.5px", color: "#5F5B55" }}>2 need logo printing</span>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: "8px", padding: "20px", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px" }}>
-              <span style={{ fontSize: "13px", color: "#5F5B55" }}>On the way</span>
-              <span style={{ fontSize: "34px", fontWeight: "600", letterSpacing: "-0.02em", lineHeight: "1.1" }}>3</span>
-              <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", fontSize: "12.5px", color: "#5F5B55" }}>tracked live</span>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: "8px", padding: "20px", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px" }}>
-              <span style={{ fontSize: "13px", color: "#5F5B55" }}>Delivered</span>
-              <span style={{ fontSize: "34px", fontWeight: "600", letterSpacing: "-0.02em", lineHeight: "1.1" }}>34</span>
-              <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", fontSize: "12.5px", color: "#5F5B55" }}>
-                <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>97% on time</span>
-              </span>
-            </div>
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
-            <button style={{ display: "inline-flex", alignItems: "center", gap: "6px", minHeight: "36px", padding: "0 12px", border: "1px solid #E2DED7", borderRadius: "999px", background: "#FFFFFF", fontFamily: "inherit", fontSize: "13px", cursor: "pointer" }}>
-              <span style={{ color: "#6E6963" }}>Delivery</span>
-              {" All"}
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#6E6963" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
-                <path d="M6 9l6 6 6-6" />
-              </svg>
-            </button>
-            <button style={{ display: "inline-flex", alignItems: "center", gap: "6px", minHeight: "36px", padding: "0 12px", border: "1px solid #E2DED7", borderRadius: "999px", background: "#FFFFFF", fontFamily: "inherit", fontSize: "13px", cursor: "pointer" }}>
-              <span style={{ color: "#6E6963" }}>Payment</span>
-              {" All"}
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#6E6963" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
-                <path d="M6 9l6 6 6-6" />
-              </svg>
-            </button>
-            <button style={{ display: "inline-flex", alignItems: "center", gap: "6px", minHeight: "36px", padding: "0 12px", border: "1px solid #E2DED7", borderRadius: "999px", background: "#FFFFFF", fontFamily: "inherit", fontSize: "13px", cursor: "pointer" }}>
-              <span style={{ color: "#6E6963" }}>Client</span>
-              {" All"}
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#6E6963" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
-                <path d="M6 9l6 6 6-6" />
-              </svg>
-            </button>
-            <span style={{ marginLeft: "auto", fontSize: "13px", color: "#5F5B55" }}>Orders are created when a quote is accepted</span>
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 360px", gap: "16px", alignItems: "start" }}>
-            <section aria-labelledby="orders-h53" style={{ display: "flex", flexDirection: "column", gap: "0px", padding: "0", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px", overflow: "hidden", minWidth: "0" }}>
-              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px", padding: "18px 22px 14px" }}>
-                <h2 id="orders-h53" style={{ margin: "0", fontSize: "18px", fontWeight: "600" }}>Orders</h2>
-                <div style={{ fontSize: "12.5px", color: "#6E6963", display: "flex", alignItems: "center", gap: "8px" }}>
-                  <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14" />
-                    </svg>
-                    Export
-                  </button>
-                </div>
-              </div>
-              <div style={{ overflowX: "auto" }}>
-                <table className="t" style={{ minWidth: "880px" }}>
-                  <thead>
-                    <tr>
-                      <th scope="col" style={{ width: "10%" }}>Order</th>
-                      <th scope="col" style={{ width: "19%" }}>Client</th>
-                      <th scope="col" style={{ width: "22%" }}>Items</th>
-                      <th scope="col" style={{ width: "12%", textAlign: "right" }}>Amount</th>
-                      <th scope="col" style={{ width: "14%" }}>Payment</th>
-                      <th scope="col" style={{ width: "14%" }}>Delivery</th>
-                      <th scope="col" style={{ width: "9%" }}>Invoice</th>
+    <div className="min-h-0 flex-1 overflow-y-auto pb-10">
+      <PageHeader title="Orders" breadcrumb="Sales" sub="What customers bought, what is paid, and what is still to deliver.">
+        <button type="button" className={btn.primary} onClick={() => setAdding(true)}><Plus className="size-4" />New order</button>
+      </PageHeader>
+      {orders.error && <ErrorNote message={orders.error} />}
+      {!orders.data ? !orders.error && <Loading /> : (
+        <div className="space-y-5 px-6 lg:px-8">
+          <Cards>
+            <Card label="Sold this month" value={inr(live.filter((x) => x.created_at.slice(0, 7) === month).reduce((n, x) => n + x.total_paise, 0))}>
+              <span>{plural(live.filter((x) => x.created_at.slice(0, 7) === month).length, 'order')}, cancelled left out</span>
+            </Card>
+            <Card label="To deliver" value={all.filter((x) => x.status === 'confirmed').length}><span>confirmed, not delivered</span></Card>
+            <Card label="Money to collect" value={inr(live.reduce((n, x) => n + due(x), 0))}><span>{plural(live.filter((x) => due(x) > 0).length, 'order')} not fully paid</span></Card>
+            <Card label="Drafts" value={all.filter((x) => x.status === 'draft').length}><span>not confirmed yet</span></Card>
+          </Cards>
+
+          <div className="grid items-start gap-5 xl:grid-cols-[3fr_2fr]">
+            <Panel title={<SegmentedTabs options={TABS} value={tab} onChange={setTab} />} flush>
+              {rows.length ? (
+                <DataTable head={['Order', 'Client', 'Items', '>Amount', 'Payment', 'Status']} minWidth={640}>
+                  {rows.map((x) => (
+                    <tr key={x.id} onClick={() => setOpenId(x.id)} className={`cursor-pointer hover:bg-paper ${x.id === o?.id ? 'bg-paper' : ''}`}>
+                      <td className={td}><button type="button" className="text-left font-medium" onClick={() => setOpenId(x.id)}>{x.number}</button><p className="text-xs text-ink-soft">{shortDate(x.created_at)}</p></td>
+                      <td className={td}>{x.contact_name ?? 'Walk-in'}</td>
+                      <td className={`${td} max-w-48 truncate`}>{x.lines.map((l) => itemName(l.item)).join(', ')}</td>
+                      <td className={tdNum}>{inr(x.total_paise)}</td>
+                      <td className={td}><Chip tone={PAY[x.payment_status]}>{x.payment_status}</Chip></td>
+                      <td className={td}><Chip tone={STATUS[x.status][1]}>{STATUS[x.status][0]}</Chip></td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <span style={{ whiteSpace: "nowrap" }}>#1207</span>
-                      </th>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>Joshi Gifts</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>Hetal Joshi</span>
-                        </div>
-                      </td>
-                      <td>Steel bottle 750 ml × 400 · logo</td>
-                      <td style={{ textAlign: "right" }}>₹1,46,000</td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E2EEF8", color: "#1F5785", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Advance paid</span>
-                      </td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#EFEDEA", color: "#4A4641", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>To pack</span>
-                      </td>
-                      <td>INV-365</td>
-                    </tr>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <span style={{ whiteSpace: "nowrap" }}>#1206</span>
-                      </th>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>Desai Mart</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>Sunita Desai</span>
-                        </div>
-                      </td>
-                      <td>Mixed kitchen range · 38 items</td>
-                      <td style={{ textAlign: "right" }}>₹62,400</td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#EFEDEA", color: "#4A4641", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Due 30 Dec</span>
-                      </td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FBEFD2", color: "#7A5300", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Packed</span>
-                      </td>
-                      <td>INV-363</td>
-                    </tr>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <span style={{ whiteSpace: "nowrap" }}>#1204</span>
-                      </th>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>Kavya Exports</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>Export</span>
-                        </div>
-                      </td>
-                      <td>Vacuum flask 1 L × 600</td>
-                      <td style={{ textAlign: "right" }}>₹4,20,000</td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FBEFD2", color: "#7A5300", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Part paid</span>
-                      </td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FFE3DC", color: "#A42C16", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>On the way</span>
-                      </td>
-                      <td>INV-364</td>
-                    </tr>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <span style={{ whiteSpace: "nowrap" }}>#1205</span>
-                      </th>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>Ghanshyam Stores</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>Dealer</span>
-                        </div>
-                      </td>
-                      <td>Lunch box 3-tier × 240</td>
-                      <td style={{ textAlign: "right" }}>₹1,14,000</td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Paid</span>
-                      </td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Delivered</span>
-                      </td>
-                      <td>INV-339</td>
-                    </tr>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <span style={{ whiteSpace: "nowrap" }}>#1203</span>
-                      </th>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>Rao Kitchenware</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>Retail</span>
-                        </div>
-                      </td>
-                      <td>Non-stick pan 24 cm × 80</td>
-                      <td style={{ textAlign: "right" }}>₹58,000</td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FDE7E2", color: "#A42C16", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Overdue</span>
-                      </td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Delivered</span>
-                      </td>
-                      <td>INV-355</td>
-                    </tr>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <span style={{ whiteSpace: "nowrap" }}>#1202</span>
-                      </th>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>ShopKart</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>Online reseller</span>
-                        </div>
-                      </td>
-                      <td>Steel bottle 750 ml × 300</td>
-                      <td style={{ textAlign: "right" }}>₹71,400</td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Paid</span>
-                      </td>
-                      <td>
-                        <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Delivered</span>
-                      </td>
-                      <td>INV-352</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </section>
-            <section aria-labelledby="orders-h52" style={{ display: "flex", flexDirection: "column", gap: "16px", padding: "22px", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px", overflow: "hidden", minWidth: "0" }}>
-              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
-                <h2 id="orders-h52" style={{ margin: "0", fontSize: "18px", fontWeight: "600" }}>Order #1204</h2>
-                <div style={{ fontSize: "12.5px", color: "#6E6963", display: "flex", alignItems: "center", gap: "8px" }}>
-                  <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FFE3DC", color: "#A42C16", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>On the way</span>
-                </div>
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-                <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                  <span style={{ fontSize: "15px", fontWeight: "600" }}>Kavya Exports · 600 flasks</span>
-                  <span style={{ fontSize: "12.5px", color: "#5F5B55" }}>₹4,20,000 · ₹2,10,000 paid · ₹2,10,000 due 22 Dec</span>
-                </div>
-                <div>
-                  <div style={{ display: "flex", gap: "14px" }}>
-                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
-                      <span style={{ width: "14px", height: "14px", borderRadius: "50%", marginTop: "3px", background: "#141414", border: "2px solid #141414" }} />
-                      <span style={{ flex: "1", width: "2px", minHeight: "26px", background: "#141414" }} />
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: "2px", paddingBottom: "14px" }}>
-                      <span style={{ fontSize: "14px", fontWeight: "500", color: "#141414" }}>Order confirmed</span>
-                      <span style={{ fontSize: "12px", color: "#6E6963" }}>11 Dec, 4:10 PM</span>
-                    </div>
+                  ))}
+                </DataTable>
+              ) : <Empty icon={<ShoppingBag className="size-5" />} title={`No ${tab === 'All' ? '' : `${tab.toLowerCase()} `}orders`}>Make one with New order, or from an accepted quote.</Empty>}
+            </Panel>
+
+            {o && (
+              <section aria-label="Order" className="panel p-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-[15px] font-semibold">Order {o.number}</h2>
+                    <p className="text-xs text-ink-soft">{o.contact_name ?? 'Walk-in'} · {date(o.created_at)} · {CHANNELS.find(([k]) => k === o.channel)?.[1] ?? o.channel}</p>
                   </div>
-                  <div style={{ display: "flex", gap: "14px" }}>
-                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
-                      <span style={{ width: "14px", height: "14px", borderRadius: "50%", marginTop: "3px", background: "#141414", border: "2px solid #141414" }} />
-                      <span style={{ flex: "1", width: "2px", minHeight: "26px", background: "#141414" }} />
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: "2px", paddingBottom: "14px" }}>
-                      <span style={{ fontSize: "14px", fontWeight: "500", color: "#141414" }}>Packed · 600 flasks</span>
-                      <span style={{ fontSize: "12px", color: "#6E6963" }}>15 Dec, 6:40 PM</span>
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", gap: "14px" }}>
-                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
-                      <span style={{ width: "14px", height: "14px", borderRadius: "50%", marginTop: "3px", background: "#141414", border: "2px solid #141414" }} />
-                      <span style={{ flex: "1", width: "2px", minHeight: "26px", background: "#141414" }} />
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: "2px", paddingBottom: "14px" }}>
-                      <span style={{ fontSize: "14px", fontWeight: "500", color: "#141414" }}>Invoice sent with payment link</span>
-                      <span style={{ fontSize: "12px", color: "#6E6963" }}>15 Dec, 6:42 PM</span>
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", gap: "14px" }}>
-                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
-                      <span style={{ width: "14px", height: "14px", borderRadius: "50%", marginTop: "3px", background: "#FF4D31", border: "2px solid #FF4D31" }} />
-                      <span style={{ flex: "1", width: "2px", minHeight: "26px", background: "#E2DED7" }} />
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: "2px", paddingBottom: "14px" }}>
-                      <span style={{ fontSize: "14px", fontWeight: "600", color: "#141414" }}>Out for delivery · GJ01 •• 4421</span>
-                      <span style={{ fontSize: "12px", color: "#6E6963" }}>Today, 11:05 AM</span>
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", gap: "14px" }}>
-                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
-                      <span style={{ width: "14px", height: "14px", borderRadius: "50%", marginTop: "3px", background: "#FFFFFF", border: "2px solid #D9D4CC" }} />
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: "2px", paddingBottom: "14px" }}>
-                      <span style={{ fontSize: "14px", fontWeight: "500", color: "#5F5B55" }}>Delivered</span>
-                      <span style={{ fontSize: "12px", color: "#6E6963" }}>Expected today by 5 PM</span>
-                    </div>
-                  </div>
+                  <Chip tone={STATUS[o.status][1]}>{STATUS[o.status][0]}</Chip>
                 </div>
-                <p style={{ margin: "0", fontSize: "12.5px", lineHeight: "1.5", color: "#5F5B55" }}>
-                  The client gets a WhatsApp update at every step, with the driver's number when the order is out for delivery.
-                </p>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-                  <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A16 16 0 0 1 4 5a1 1 0 0 1 1-1z" />
-                    </svg>
-                    Call driver
-                  </button>
-                  <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #141414", background: "#141414", color: "#FFFFFF", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M4 12l16-8-6 16-2.5-6.5z" />
-                    </svg>
-                    Share tracking
-                  </button>
+                <ul className="mt-4 divide-y divide-line text-[13px]">
+                  {o.lines.map((l) => (
+                    <li key={l.id} className="flex justify-between gap-3 py-2">
+                      <span>{itemName(l.item)} <span className="num text-ink-soft">× {Number(l.qty)}</span></span>
+                      <span className="num">{inr(Math.round(Number(l.qty) * l.rate_paise) - l.discount_paise)}</span>
+                    </li>
+                  ))}
+                </ul>
+                <dl className="num mt-2 space-y-1 border-t border-line pt-3 text-[13px]">
+                  <div className="flex justify-between"><dt className="text-ink-soft">GST</dt><dd>{inr(o.tax_paise)}</dd></div>
+                  <div className="flex justify-between text-[15px] font-semibold"><dt>Total</dt><dd>{inr(o.total_paise)}</dd></div>
+                  <div className="flex justify-between"><dt className="text-ink-soft">Paid</dt><dd>{inr(o.paid_paise)}</dd></div>
+                  {due(o) > 0 && <div className="flex justify-between font-medium text-danger"><dt>Still to pay</dt><dd>{inr(due(o))}</dd></div>}
+                  {invoiceOf(o.id) && <div className="flex justify-between"><dt className="text-ink-soft">Invoice</dt><dd><a className="underline" href="#/invoices">{invoiceOf(o.id)!.number}</a></dd></div>}
+                </dl>
+                <div className="mt-4"><FormError message={error} /></div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {o.status === 'draft' && <>
+                    <button type="button" className={btn.dark} disabled={busy} onClick={() => act('confirm')}>Confirm</button>
+                    {o.paid_paise === 0 && <button type="button" className={btn.danger} disabled={busy} onClick={remove}><Trash2 className="size-4" />Delete</button>}
+                  </>}
+                  {o.status === 'confirmed' && <button type="button" className={btn.ghost} disabled={busy} onClick={() => act('fulfil')}>Mark delivered</button>}
+                  {(o.status === 'confirmed' || o.status === 'fulfilled') && (
+                    <button type="button" className={btn.dark} disabled={busy} onClick={() => act('complete')} title="Posts the invoice and takes the stock out">Complete</button>
+                  )}
+                  {(o.status === 'draft' || o.status === 'confirmed') && <button type="button" className={btn.ghost} disabled={busy} onClick={() => act('cancel')}>Cancel order</button>}
                 </div>
-              </div>
-            </section>
+                {o.status !== 'cancelled' && due(o) > 0 && (
+                  <form onSubmit={record} className="mt-4 flex flex-wrap items-end gap-2 border-t border-line pt-4">
+                    <Field label="Payment">
+                      <select value={pay.mode} onChange={(e) => setPay({ ...pay, mode: e.target.value })} className={inputAutoCls}>
+                        <option value="upi">UPI</option><option value="cash">Cash</option><option value="card">Card</option><option value="other">Bank / other</option>
+                      </select>
+                    </Field>
+                    <Field label="Amount ₹">
+                      <input inputMode="decimal" placeholder={String(due(o) / 100)} value={pay.rupees} onChange={(e) => setPay({ ...pay, rupees: e.target.value })} className={`${inputCls} max-w-32`} />
+                    </Field>
+                    <button type="submit" className={btn.dark} disabled={busy}>Record payment</button>
+                  </form>
+                )}
+              </section>
+            )}
           </div>
         </div>
-      </div>
-    </Mock>
+      )}
+      {adding && <NewOrder items={items.data ?? []} onClose={() => setAdding(false)} onDone={(id) => { setAdding(false); setTab('Open'); setOpenId(id); reload(); }} />}
+    </div>
+  );
+}
+
+type Line = { item: string; qty: string };
+
+function NewOrder({ items, onClose, onDone }: { items: Item[]; onClose: () => void; onDone: (id: string) => void }) {
+  const contacts = useList<Contact>('/contacts?limit=500');
+  const [f, setF] = useState({ contact: '', channel: 'phone' });
+  const [lines, setLines] = useState<Line[]>([{ item: '', qty: '1' }]);
+  const { run, busy, error } = useRun();
+  const sell = items.filter((i) => !i.archived_at);
+  const setLine = (n: number, k: keyof Line, v: string) => setLines(lines.map((l, i) => (i === n ? { ...l, [k]: v } : l)));
+  const total = lines.reduce((n, l) => n + (sell.find((i) => i.id === l.item)?.sale_price_paise ?? 0) * Number(l.qty || 0), 0);
+
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    run(async () => {
+      const o = await api<Order>('/sales/orders', { method: 'POST', body: {
+        contact: f.contact || null, channel: f.channel, lines: lines.filter((l) => l.item).map((l) => ({ item: l.item, qty: l.qty })),
+      } });
+      await api(`/sales/orders/${o.id}/confirm`, { method: 'POST' });
+      onDone(o.id);
+    });
+  };
+
+  return (
+    <Modal title="New order" onClose={onClose}>
+      <form onSubmit={save} className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
+          <Field label="Customer">
+            <select value={f.contact} onChange={(e) => setF({ ...f, contact: e.target.value })} className={inputCls}>
+              <option value="">Walk-in (no customer)</option>
+              {(contacts.data ?? []).map((c) => <option key={c.id} value={c.id}>{c.name || c.phone}</option>)}
+            </select>
+          </Field>
+          <Field label="Came by">
+            <select value={f.channel} onChange={(e) => setF({ ...f, channel: e.target.value })} className={inputCls}>
+              {CHANNELS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            </select>
+          </Field>
+        </div>
+        <fieldset className="space-y-2">
+          <legend className="mb-1.5 text-[13px] font-medium">Items, at list price</legend>
+          {lines.map((l, n) => (
+            <div key={n} className="grid grid-cols-[1fr_80px_32px] items-center gap-2">
+              <select aria-label="Item" value={l.item} onChange={(e) => setLine(n, 'item', e.target.value)} className={inputCls}>
+                <option value="">Item</option>
+                {sell.map((i) => <option key={i.id} value={i.id}>{i.name} ({inr(i.sale_price_paise)}/{i.unit})</option>)}
+              </select>
+              <input aria-label="Quantity" inputMode="decimal" value={l.qty} onChange={(e) => setLine(n, 'qty', e.target.value)} className={inputCls} />
+              <button type="button" aria-label="Remove line" disabled={lines.length === 1} onClick={() => setLines(lines.filter((_, i) => i !== n))}
+                className="grid size-8 place-items-center rounded-lg text-ink-soft hover:bg-paper disabled:opacity-30"><Trash2 className="size-4" /></button>
+            </div>
+          ))}
+          <button type="button" className="text-xs font-medium text-ink underline" onClick={() => setLines([...lines, { item: '', qty: '1' }])}>Add a line</button>
+        </fieldset>
+        <p className="text-right text-xs text-ink-soft">Before GST <span className="num ml-2 text-[17px] font-semibold text-ink">{inr(total)}</span></p>
+        <FormError message={error} />
+        <div className="flex justify-end"><button type="submit" className={btn.primary} disabled={busy || !lines.some((l) => l.item)}>Confirm order</button></div>
+      </form>
+    </Modal>
   );
 }

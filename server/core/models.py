@@ -222,6 +222,7 @@ class ContactIdentity(TenantModel):
         FACEBOOK = "facebook"
         LINKEDIN = "linkedin"
         GOOGLE = "google"
+        WHATSAPP = "whatsapp"  # business-scoped user id, for customers who hide their number
 
     contact = models.ForeignKey(Contact, on_delete=models.CASCADE, related_name="identities")
     kind = models.CharField(max_length=10, choices=Kind.choices)

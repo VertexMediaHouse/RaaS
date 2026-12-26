@@ -39,6 +39,7 @@ const Generated = {
   'ai-calls': page(() => import('./pages/marketing/AiCalls')),
   ads: page(() => import('./pages/marketing/Ads')),
   templates: page(() => import('./pages/marketing/Templates')),
+  'whatsapp/bot': page(() => import('./pages/marketing/Chatbot')),
   audience: page(() => import('./pages/marketing/Audience')),
   'ai-training': page(() => import('./pages/marketing/AiTraining')),
   sales: page(() => import('./pages/sales/Overview')),
@@ -100,7 +101,7 @@ export const NAV: NavGroup[] = [
   ] },
   { label: 'Marketing', icon: Megaphone, badge: 'approvals', items: [
     { label: 'Overview', to: 'marketing', badge: 'approvals' },
-    { label: 'WhatsApp', to: 'whatsapp', badge: 'needs_you', also: ['whatsapp/new', 'inbox'] },
+    { label: 'WhatsApp', to: 'whatsapp', badge: 'needs_you', also: ['whatsapp/new', 'whatsapp/bot', 'inbox'] },
     { label: 'Website', to: 'website', also: ['website-create', 'website-edit', 'website-forms', 'website-domain'] },
     { label: 'Social media', to: 'social' },
     { label: 'Google', to: 'google', badge: 'reviews' },
@@ -154,7 +155,7 @@ export const CLINIC_NAV: NavGroup[] = [
   { label: 'Messages', icon: MessageCircle, items: [{ label: 'Messages', to: 'clinic/messages', also: ['inbox'] }] },
   { label: 'Marketing', icon: Megaphone, badge: 'approvals', items: [
     { label: 'Overview', to: 'marketing', badge: 'approvals' },
-    { label: 'WhatsApp', to: 'whatsapp', badge: 'needs_you', also: ['whatsapp/new'] },
+    { label: 'WhatsApp', to: 'whatsapp', badge: 'needs_you', also: ['whatsapp/new', 'whatsapp/bot'] },
     { label: 'Google', to: 'google', badge: 'reviews' },
     { label: 'Social media', to: 'social' },
     { label: 'Ads', to: 'ads' },

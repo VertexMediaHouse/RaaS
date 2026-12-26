@@ -42,24 +42,9 @@ SCREENS = {
     ('Google marketing', 'Mobile · Google'): ('mobile/Google', 'mobile'),
     ('Mobile app', 'Mobile · Today'): ('mobile/Today', 'mobile'),
     ('Mobile app', 'Mobile · Alerts'): ('mobile/Alerts', 'mobile'),
-    ('Sales', 'Sales overview'): ('sales/Overview', 'page'),
-    ('Sales', 'Leads'): ('sales/Leads', 'page'),
-    # ('Sales', 'Meetings') is hand-written: a working calendar.
-    ('Sales', 'Quotes'): ('sales/Quotes', 'page'),
-    ('Sales', 'Orders'): ('sales/Orders', 'page'),
-    ('Sales', 'Lead sources'): ('sales/LeadSources', 'page'),
-    ('Sales', 'Targets'): ('sales/Targets', 'page'),
-    ('Accounts', 'Accounts overview'): ('accounts/Overview', 'page'),
-    ('Accounts', 'Invoices'): ('accounts/Invoices', 'page'),
-    ('Accounts', 'CA review'): ('accounts/CaReview', 'page'),
-    ('HR', 'Employees'): ('hr/Employees', 'page'),
-    ('HR', 'Attendance and leave'): ('hr/Attendance', 'page'),
-    ('Inventory', 'Stock'): ('inventory/Stock', 'page'),
-    ('Inventory', 'Purchase orders'): ('inventory/PurchaseOrders', 'page'),
-    ('Settings', 'Integrations'): ('settings/Integrations', 'page'),
-    ('Settings', 'Team and roles'): ('settings/Team', 'page'),
-    ('Events', None): ('Events', 'page'),
-    ('Requirements', None): ('Requirements', 'page'),
+    # Sales (overview, leads, meetings, quotes, orders, lead sources, targets), Accounts (overview, invoices, CA review),
+    # Inventory (stock, purchase orders), HR (employees, attendance), Events, Requirements and Settings (integrations, team)
+    # are hand-written on the API.
 }
 # Buttons the design leaves unlinked: (output file, button text) -> route.
 CLICK = {

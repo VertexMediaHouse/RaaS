@@ -1,6 +1,6 @@
-import { Bot, Check, ChevronLeft, Clock, FlaskConical, MessageCircle, Phone, Search, SendHorizonal } from 'lucide-react';
+import { AlertCircle, Bot, Check, CheckCheck, ChevronLeft, Clock, FlaskConical, MessageCircle, Phone, Search, SendHorizonal } from 'lucide-react';
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
-import { type Conversation, type Deal, type Member, type Message, type Template, type TimelineEvent, api, needsHuman, useApi, useList } from '../api';
+import { type Conversation, type Deal, type Member, type Message, type Template, type TimelineEvent, api, gapCount, needsHuman, useApi, useList, windowOpen } from '../api';
 import { dayLabel, inr, time, when } from '../format';
 import { Avatar, CHANNEL_LABEL, Empty, ErrorNote, Loading, ResultBadge, STAGE_LABEL, STAGES, stageColor } from '../ui';
 
@@ -66,7 +66,7 @@ export default function Inbox() {
             {(Object.keys(FILTERS) as Filter[]).map((f) => (
               <button
                 key={f} role="tab" aria-selected={filter === f} onClick={() => setFilter(f)}
-                className="flex-1 rounded-[7px] py-1.5 text-[12.5px] text-ink-soft aria-selected:bg-surface aria-selected:font-medium aria-selected:text-ink aria-selected:shadow-sm"
+                className="flex-auto rounded-[7px] px-1.5 py-1.5 text-[12.5px] whitespace-nowrap text-ink-soft aria-selected:bg-surface aria-selected:font-medium aria-selected:text-ink aria-selected:shadow-sm"
               >
                 {FILTERS[f]}{(f === 'unread' || f === 'human') && count(f) ? ` (${count(f)})` : ''}
               </button>
@@ -127,6 +127,8 @@ function Thread({ conv, members, onBack, onSent }: { conv: Conversation; members
   const msgs = useApi<Message[]>(`/marketing/conversations/${conv.id}/messages`, 5000);
   const templates = useList<Template>(conv.channel_account ? `/marketing/templates?channel_account=${conv.channel_account}&limit=100` : null).data ?? [];
   const [draft, setDraft] = useState('');
+  const [tpl, setTpl] = useState<Template>();
+  const [params, setParams] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string>();
   const end = useRef<HTMLDivElement>(null);
@@ -138,13 +140,17 @@ function Thread({ conv, members, onBack, onSent }: { conv: Conversation; members
   const closed = conv.status === 'closed';
   const chip = 'inline-flex items-center gap-1.5 rounded-[9px] border border-line px-3 py-1.5 text-[13px] hover:bg-paper';
 
+  const wa = conv.channel === 'whatsapp';
+  const gaps = tpl ? gapCount(tpl.body) : 0;
+  const ready = tpl ? params.slice(0, gaps).filter((p) => p.trim()).length === gaps : !!draft.trim();
   const send = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (!draft.trim() || sending) return;
+    if (!ready || sending) return;
     setSending(true);
     try {
-      await api(`/marketing/conversations/${conv.id}/messages`, { method: 'POST', body: { body: draft } });
-      setDraft(''); setError(undefined); msgs.reload(); onSent();
+      // A template goes by name with its values: the only way to write on WhatsApp after 24 hours.
+      await api(`/marketing/conversations/${conv.id}/messages`, { method: 'POST', body: tpl ? { template: tpl.id, params: params.slice(0, gaps) } : { body: draft } });
+      setDraft(''); setTpl(undefined); setParams([]); setError(undefined); msgs.reload(); onSent();
     } catch (err) { setError((err as Error).message); } finally { setSending(false); }
   };
   const onKey = (e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
@@ -205,8 +211,11 @@ function Thread({ conv, members, onBack, onSent }: { conv: Conversation; members
                     {time(m.created_at)}
                     {out && (m.status === 'queued'
                       ? <span className="inline-flex items-center gap-0.5"><Clock className="size-3" aria-hidden />Queued</span>
-                      : <Check className="size-3" aria-label={m.status} />)}
+                      : m.status === 'failed' ? <AlertCircle className="size-3" aria-label="Not delivered" />
+                        : m.status === 'sent' ? <Check className="size-3" aria-label="Sent" />
+                          : <CheckCheck className={`size-3 ${m.status === 'read' ? 'text-sky-300' : ''}`} aria-label={m.status === 'read' ? 'Read' : 'Delivered'} />)}
                   </p>
+                  {out && m.status === 'failed' && <p className="mt-0.5 text-[11px] text-white/80">Not delivered{m.error ? `: ${m.error}` : ''}</p>}
                 </div>
               </div>
             </div>
@@ -216,13 +225,36 @@ function Thread({ conv, members, onBack, onSent }: { conv: Conversation; members
       </div>
       <form onSubmit={send} className="border-t border-line bg-surface px-4 py-3">
         {error && <p role="alert" className="mb-2 text-danger">{error}</p>}
+        {wa && !windowOpen(conv) && !tpl && (
+          <p className="mb-2 rounded-[9px] bg-paper px-3 py-2 text-xs text-ink-soft">
+            {conv.contact_name} last wrote more than 24 hours ago. WhatsApp lets you start again only with an approved template.
+          </p>
+        )}
+        {tpl && (
+          <div className="mb-2 rounded-[9px] bg-paper p-2.5 text-xs">
+            <p className="flex items-center justify-between gap-2 font-medium text-ink">Template “{tpl.name}”
+              <button type="button" className="text-ink-soft underline" onClick={() => { setTpl(undefined); setParams([]); }}>Remove</button>
+            </p>
+            <p className="mt-1 whitespace-pre-wrap text-ink-soft">{tpl.body.replace(/\{\{(\d+)\}\}/g, (g, n) => params[Number(n) - 1]?.trim() || g)}</p>
+            {gaps > 0 && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {Array.from({ length: gaps }, (_, i) => (
+                  <input key={i} aria-label={tpl.variables[i] || `Fill-in ${i + 1}`} placeholder={tpl.variables[i] || `{{${i + 1}}}`} value={params[i] ?? ''}
+                    onChange={(e) => setParams(Object.assign([...params], { [i]: e.target.value }))}
+                    className="w-36 rounded-[8px] border border-line bg-surface px-2 py-1 text-[13px]" />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <div className="flex items-end gap-2 rounded-[12px] border border-line bg-paper p-1.5 focus-within:border-indigo/50 focus-within:bg-surface">
-          {/* ponytail: puts the template's words in the box as plain text. Outside WhatsApp's 24-hour window the send
-              adapter must send the approved template by name with its values (to verify with the adapter). */}
           {templates.length > 0 && (
             <select
               aria-label="Use a template" value=""
-              onChange={(e) => { const t = templates.find((x) => x.id === e.target.value); if (t) setDraft(t.body); }}
+              onChange={(e) => {
+                const t = templates.find((x) => x.id === e.target.value);
+                if (t && wa) { setTpl(t); setParams(gapCount(t.body) ? ['{name}'] : []); } else if (t) setDraft(t.body);
+              }}
               className="h-9 max-w-36 rounded-[9px] border border-line bg-surface px-2 text-[13px] text-ink-soft"
             >
               <option value="">Template…</option>
@@ -231,14 +263,14 @@ function Thread({ conv, members, onBack, onSent }: { conv: Conversation; members
           )}
           <label htmlFor="reply" className="sr-only">Reply</label>
           <textarea
-            id="reply" rows={1} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey}
-            placeholder="Write a reply" className="max-h-40 min-h-9 flex-1 resize-none bg-transparent px-2 py-2 outline-none"
+            id="reply" rows={1} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey} disabled={!!tpl}
+            placeholder={tpl ? 'Sending the template' : 'Write a reply'} className="max-h-40 min-h-9 flex-1 resize-none bg-transparent px-2 py-2 outline-none"
           />
-          <button disabled={!draft.trim() || sending} aria-label="Send reply" className="grid size-9 place-items-center rounded-[9px] bg-indigo text-white disabled:opacity-35">
+          <button disabled={!ready || sending} aria-label="Send reply" className="grid size-9 place-items-center rounded-[9px] bg-indigo text-white disabled:opacity-35">
             <SendHorizonal className="size-4" aria-hidden />
           </button>
         </div>
-        <p className="mt-1.5 px-1 text-xs text-ink-faint">Enter sends, Shift+Enter adds a line. Fill in the {'{{1}}'} gaps of a template before sending. Replies stay queued until your {CHANNEL_LABEL[conv.channel] ?? conv.channel} account is connected.</p>
+        <p className="mt-1.5 px-1 text-xs text-ink-faint">Enter sends, Shift+Enter adds a line. {'{name}'} in a fill-in becomes the customer’s name. Replies stay queued until your {CHANNEL_LABEL[conv.channel] ?? conv.channel} account is connected.</p>
       </form>
     </section>
   );

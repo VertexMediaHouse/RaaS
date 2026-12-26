@@ -33,7 +33,7 @@ Newest last. "To verify" items must get an official-doc link before code depends
 |---|---|
 | ~~Supabase JWT: JWKS URL, `aud`, algorithms~~ verified 2026-12-19, see "Login and registration" | done |
 | Supabase: transaction pooler (6543) with `set_config` (Mumbai region and session pooler done 2026-12-17) | deploy |
-| WhatsApp Cloud API: webhook payload + signature header, message ids, send endpoint, 24-hour window, template rules, pricing in INR, tech provider / embedded signup for per-tenant numbers | 1a webhook and send |
+| ~~WhatsApp Cloud API: webhook, signature, send, 24-hour window, templates, Embedded Signup~~ verified 2026-12-26, see "WhatsApp Cloud API". Still to verify: message pricing in INR, the Graph error body format (the parser is defensive), editing a rejected template in place | pricing screen |
 | GST e-invoice (IRP) / e-way bill access route (direct vs GSP), sandbox | Accounting |
 | TallyPrime XML import format | Accounting |
 | Payment gateway options for subscriptions / e-mandate | Billing |
@@ -171,7 +171,7 @@ Target schema in docs/DATABASE.md; tables are created per module, in ROADMAP ord
 - Code lives at https://github.com/VertexMediaHouse/Raas (owner's choice).
 - `.env.example` is not committed (owner's choice). It is gitignored with every other `.env.*` file and was removed from the first commit. The README lists the variable names instead; ask a maintainer for values.
 - Web deploy: Cloudflare Workers static assets (Workers Builds, root directory `/client`, build `pnpm run build`, deploy `npx wrangler deploy`). `client/wrangler.jsonc` points `assets.directory` at `web/dist`. A config file is needed because Wrangler's auto-detection refuses to run at a pnpm workspace root. No SPA fallback: routes are hash routes, and `/api/*` must 404 rather than return `index.html`. Docs: https://developers.cloudflare.com/workers/static-assets/
-- The deployed web app has no backend yet: it calls relative `/api`, which only the Vite dev proxy serves. Hosting the Django API and routing `/api` to it is still open.
+- The deployed web app has no backend yet: it calls relative `/api`, which only the Vite dev proxy serves. Hosting the Django API and routing `/api` to it is still open. Settled 2026-12-26, see "Hosting on free plans".
 
 ## 2026-12-19: Login and registration
 - Phone login uses Supabase Auth through `@supabase/auth-js` (auth only, not the full client). `signInWithOtp({phone, options: {channel}})` sends the code and `verifyOtp({phone, token, type: 'sms'})` checks it. The WhatsApp channel works only with the Twilio or Twilio Verify provider. One code per 60 seconds and a one-hour expiry are the defaults. Supabase recommends rate limits and a CAPTCHA, and India's TRAI DLT rules apply to SMS. Docs: https://supabase.com/docs/guides/auth/phone-login
@@ -308,3 +308,156 @@ Doc pages below were read on 2026-12-24. Nothing was run against the owner's liv
 - Address on ads: a LOCATION_SYNC asset set (owner BUSINESS_OWNER) from the one picked Business Profile location, with the Google login's access token and email, which Google asks for, then linked to the account with `customerAssetSets:mutate` (not part of `googleAds:mutate`). Business Profile ids are uint64 and the filter is int64, so ids over 2^63 are wrapped as Google says. Google allows one such set per account. To verify live: the `customerAssetSets:mutate` REST path (taken from the documented pattern `customers/{id}/{resource}:mutate`), and whether syncing goes on after the access token expires. Docs: https://developers.google.com/google-ads/api/docs/assets/location-assets , https://developers.google.com/google-ads/api/reference/rpc/v26/BusinessProfileLocationSet , https://developers.google.com/google-ads/api/reference/rpc/v26/MutateOperation , https://developers.google.com/google-ads/api/rest/examples
 - Bookings back to Google (job `marketing.google_conversions`, off unless `GOOGLE_SEND_CONVERSIONS=1`): a finished booking (`booking.attended`) whose contact sent a website form with a `gclid` in the 90 days before goes to Google Ads with the Data Manager API (`events:ingest`, event source IN_STORE, the timeline event id as `transactionId` so a booking sent twice counts once). It goes to an UPLOAD_CLICKS conversion action "RaaS: finished bookings" (category BOOK_APPOINTMENT) that RaaS makes once. Only the click id is sent: no phone, email or money (bills live in Sales; a value can follow when a sale event carries one). The first run looks back 7 days. Google down: next tick; Google refuses: the owner is told and those bookings are not sent again. Docs: https://developers.google.com/data-manager/api/reference/rest/v1/events/ingest , https://developers.google.com/data-manager/api/devguides/events/google-ads/offline/send-events (the action must be UPLOAD_CLICKS), https://developers.google.com/data-manager/api/devguides/concepts/destinations , https://developers.google.com/google-ads/api/reference/rpc/v26/ConversionAction , https://developers.google.com/google-ads/api/reference/rpc/v26/ConversionActionTypeEnum.ConversionActionType
 - Why off by default: the `datamanager` scope is sensitive. With the flag on, Connect Google asks for it, so the owner connects again; the Cloud app needs Google's OAuth verification before other businesses can use it, and the Data Manager API must be enabled in the Cloud project. Docs: https://developers.google.com/data-manager/api/get-started/set-up-access , https://developers.google.com/data-manager/api/devguides/concepts/oauth-verification
+
+## 2026-12-26: UI review
+- Dashboard period: month so far (from the 1st, inside one month) now compares with the same days of the month before (1-26 Dec with 1-26 Nov), cut at that month's last day (1-31 Mar with 1-28 Feb). Any other span still compares with the same number of days just before it. This replaces "previous is the same length just before it" of 2026-12-23 for month so far: that compared 1-26 Dec with 5-30 Nov, which no owner reads as "last month".
+- Median first reply (marketing section): per chat whose first customer message falls in the period, the time from that message to the first message sent back (by a person or the AI). Chats with no reply yet are left out. "Need a person" counts open chats where the AI is off or handed over. Median, not average, so one chat answered next morning does not hide fast replies.
+- The sidebar card "AI replies 2,140 of 3,000, renews 1 Jan" is gone: there is no reply limit or renewal in the backend (billing counts results, see L4.3). Bring it back when a plan has a reply cap.
+- Screens still on the design's sample data say so in a strip on top, so nobody takes Shah Retail or Tally numbers for their own. Phone-frame screens skip it.
+- Sidebar: one-screen modules are always plain links; the switcher lists only modules with several screens. A clinic's sidebar was empty because every clinic module but three has one screen.
+
+## 2026-12-26: Sales screens on the API
+- `GET /api/crm/summary?from=&to=` (needs `crm.deal.view`, same period rules as the dashboard) feeds Sales > Overview, Lead sources and Targets. Definitions:
+  - Revenue won: the value of deals moved to a won stage in the period (by `closed_at`), not invoices. Accounts keeps the invoice view.
+  - Win rate: won ÷ (won + lost) closed in the period, percent. Days to close: average of `closed_at − created_at` of deals won in the period.
+  - Leads by owner count deals created in the period by who owns them now, so a reassigned lead moves with its new owner.
+  - Lead source: the channel of the deal's first source (`source_channel`), the same rule as Marketing.
+- Revenue targets are the HR KPI named "Revenue" (monthly, unit ₹, in rupees as KPI values are decimals), one `KpiTarget` per employee per month. Sales > Targets makes the KPI on the first save. The actual is deals won by the employee's user, not `kpi_actual` (that counts results of contacts they own, and no result is recorded for a won deal). Other monthly KPIs show their HR actual.
+- Leads, Quotes and Orders load the newest 500 rows and filter in the browser (`ponytail:` note in Leads.tsx). Move filters to the server when a business has more.
+- "Make order" on an accepted quote creates a confirmed sales order with the quote's lines and prices, `ref_type crm.quote`. Lines without an item (free text) are left out, because an order line needs an item.
+- Left out, not faked: quote "viewed" tracking, incentives, lead routing rules, meetings per person (no backend for any yet).
+- `seed_demo --reset` switches off the posted-ledger guards on the four accounting tables for its own delete, as the table owner, inside one transaction. Nothing else may do that.
+
+## 2026-12-26: Accounts screens on the API
+- `GET /api/accounting/summary?from=&to=` (needs `accounting.report.view`, same period rules as the dashboard) feeds Accounts > Overview:
+  - Money moved: payments in and out by `paid_on` in the period and the period before. Received money is payments, not invoices.
+  - To receive and to pay: today's ageing (`reports.outstanding`), the same rule as the receivables report: overdue once past the due date, or the issue date when there is none.
+  - Cash and bank: the posted balance of every account with subtype bank or cash. It is what the books say, not a bank feed.
+  - Six months of money in and out (this month and the five before), and the count of posted entries nobody has reviewed.
+- Record payment always pays one document. The amount goes on that document up to what is due; anything above stays on the payment as an advance (the server's rule). Cash goes to the Cash account, any other mode to the first bank account, unless the person picks another. Payments without a document (an advance alone) are left out of the screens for now.
+- CA review is the server's review queue: posted entries with no `reviewed_at`. An owner's own postings are reviewed already, so the queue holds what others and the event handlers (orders, payments) posted. "Reverse" posts a reversing entry dated today, then marks the original reviewed.
+- The Overview and CA review download the journal CSV the server makes (`reports/journal.csv`). `api()` returns text for a `text/csv` answer.
+- `useApi` ignores an answer for a path it has moved off (a tab switched mid-request), so a slow first list can no longer replace the second.
+- Left out, not faked: Tally sync status (TallySync has no API and the connector is "to verify"), WhatsApp payment reminders and payment links, AI confidence on bill photos, CA pack sent/opened tracking, GSTR filing status (Filing has no API).
+- The demo seed adds six months of invoices to three customers and bills from two suppliers with their payments, an opening bank balance, two overdue invoices, two open bills and a CA contact. Entries older than a week are marked reviewed, so the queue shows this week's.
+
+## 2026-12-26: Inventory screens on the API
+- `GET /api/inventory/stock` (needs `inventory.stock.view`) feeds Inventory > Stock: one row per item and godown that has stock settings (every stock move makes one), with on hand (all batches), reorder level and quantity, average cost, value at average cost, and what left on deliveries in the last 30 days. Archived items are left out.
+- Status: out of stock at zero or less; low at or below the reorder level (the dashboard's and the reorder job's test); otherwise in stock. Sells a day is the last 30 days of deliveries ÷ 30, and "days left" is on hand ÷ that. Low with no sales shows plain "Low".
+- Stock in / out posts an adjustment move (signed quantity). Supplier deliveries go through purchase orders and sales through orders, so the screen says so instead of offering "receipt" or "delivery" by hand. "Stock count" from the design is the same adjustment, so it is not a separate button.
+- Add item makes a stock-tracked goods item, its opening balance at the buying price, and the reorder level. A failed later step is retried without a second item or opening.
+- Purchase orders: "To approve" is a draft waiting on an approval. "Waiting for you" lists pending purchase-order approvals; Approve and send decides the approval, and the existing handler sends the order. "Send back" rejects it, and the order returns to draft. "Why now" shows the ordered items' stock in that godown, not an invented forecast.
+- Receive goods posts what arrived per line (batch or serial numbers when the item needs them), at the order rate. The supplier's bill is still entered in Accounts > Invoices; receiving does not make one.
+- Left out, not faked: Tally stock sync, supplier lead times, AI-raised orders ("RaaS · low-stock rule"), transfers between godowns (the API has them; the demo has one godown).
+- The demo seed adds four purchase orders from the two suppliers: received, part received and late, on the way, and a TMT order a sales person raised that waits for the owner (approval rule: ₹1 lakh and up).
+
+## 2026-12-26: HR screens on the API
+- No new endpoint: Employees and Attendance read the HR lists (employees, departments, attendance for the shown days, leave requests, holidays) and join them in the browser. ponytail: 500 rows a list, enough for about 15 people over a month; add a server summary when a business has more.
+- A person's day: their attendance row decides; with no row, approved leave covering the day shows "On leave", a holiday shows its name, otherwise "Not in yet" (today) or "Not marked" (another day). This matches payroll, where a leave day is decided by the leave and an unmarked day is payable.
+- "Late" and "Field visit" from the design are left out: the backend has no shift start time or visit type. Where shows the check-in source: App (with "location saved" when the app sent one), Web, or Marked by HR. Selfie checks are left out (no backend).
+- HR marks a day from the Today table (present, half day, absent): it changes that day's row, or makes a manual one. Week and month totals count rows, plus approved leave days with no row that are not holidays.
+- Leave: Approve or Reject decides directly (HR or the manager, as the server allows). A request that waits on an approval rule is decided through that approval instead, with the same buttons.
+- Phones show masked (+91 98450 •••01), as in the design. PAN and bank account stay out of these screens.
+- The demo seed adds accounts and godown staff (seven people in three departments), a month of attendance with Sundays and holidays off, today's check-ins with one person not in yet and one on approved leave, two leave requests waiting, Karnataka holidays for this year and next, and three leave types.
+
+## 2026-12-26: Events screen on the API
+
+- Listings come from `/api/events/listings?from=` (the last 90 days and everything ahead, one page of 500), so My events can show past events too. Filters (city, industry, month) work on that list in the browser. ponytail: older events drop out of My events; page or filter on the server when that bites.
+- Register makes a registration (`registered`); Cancel sets it to `cancelled`, and Register again reuses that row (one per listing).
+- Registrations carry `leads_captured`: the count of `events.lead_captured` timeline events for that registration (one count query per row; a business is on a handful of events).
+- The Last event panel is the latest started event the business registered for or attended. People filed is `leads_captured`; New leads and Won come from CRM deals with `source = events:<listing>` (the deal CRM makes for someone new). Someone already in an open deal is filed on their timeline but makes no new deal.
+- "Add someone you met" files a person through `POST registrations/{id}/leads` (name, phone or email, what they need). The app's card scanner is the mobile route to the same endpoint.
+- Left out from the design: "N RaaS businesses going" (registrations of other businesses are behind RLS; needs a platform count), "List your event" (listings are loaded by the platform team with `load_listings`), the event banner picture (listings have no image), and the WhatsApp follow-up the same evening (no such automation yet).
+- The demo seed adds six Karnataka and Chennai listings (`source=demo`, kept across resets, dates moved with each seed; organisers left blank), the business's past expo with six people filed (two won, one qualified, one contacted, one lost, one new), and one coming fair it is registered for.
+
+## 2026-12-26: Requirement board on the API
+
+- One page of requirements (`/api/marketplace/requirements`, RLS: every open one plus all of ours) and one of responses (ours as seller and those to our requirements). Feeds and filters work on those lists in the browser. ponytail: 500 rows each; filter on the server when the board grows.
+- For you: open requirements of other businesses whose category is one of the industries in our marketplace profile (no match on free text). With no industries set, For you shows all of them.
+- Requirements carry `buyer_verified` (the buyer profile's GST check) for the "GST checked" mark.
+- Quote counts show only on our own posts: the quotes other businesses got are behind RLS. On theirs we show our own quote and its status.
+- Send quote needs a marketplace profile; the screen asks for it first (name, city, what you sell, about). The GST check stays with RaaS (read only).
+- A quote can be changed or withdrawn while it is `sent`. Compare lists quotes cheapest first with Shortlist, Accept and Decline, and a chat per quote. Accepting does not close the post: Mark fulfilled or Close without buying does. A post with no quotes can be deleted.
+- Left out from the design: "Only verified businesses can quote" (not enforced: a profile is enough) and "Quotes come to your WhatsApp inbox" (they come as notifications).
+- The demo seed adds five other businesses (tenants ...d2 to ...d6, rebuilt on each seed) with profiles and requirements, two posts by Demo Traders with three quotes (one shortlisted, with a chat), and Demo Traders' quote on a cement requirement. Reset lifts FORCE RLS on marketplace messages and responses for its own transaction: those rows link two businesses and RLS never deletes a message.
+
+## 2026-12-26: Settings screens on the API (Team and roles, Integrations)
+
+- Invites: `POST /api/members/invite {display_name, phone or email, role, custom_role?}` makes a membership with status `invited` and a placeholder user id (needs `core.member.create`; only an owner grants owner). Nothing is sent: the screen says so. At sign-in, `/api/me` sets `app.invite_phone` / `app.invite_email` from the verified token and claims matching invites (one per business). RLS policies `membership_invite_read` and `membership_invite_claim` (core migration 0011) let only those rows through, and only to become this user's active membership.
+- Users table: role (custom role name, else the base role), what they can open (owner and admin: everything; a member with no custom role: all but the explicit codes: HR, approvals, team settings), invited and disabled marks. Edit changes name, access, role and status (disable = cannot sign in); an invite can be cancelled. Last active is left out (not tracked).
+- Roles: the module table maps a row to permission prefixes; Full = `<prefix>.*`, View = `<prefix>.*.view`, plus record scope (all, team, own). Codes the table does not show are kept on save. A role in use cannot be deleted from the screen. A role without Contacts cannot open customer records: the owner chooses.
+- Left out from Team: plan seat limit ("6 of 10", no plan data), Audit log button (the log holds table-level rows; a readable view is its own task).
+- Integrations shows only what RaaS connects: channel accounts (WhatsApp, email, SMS, voice, Instagram, Facebook, LinkedIn) and the Google connection, each linking to its screen. Google connects from the Google screen; the others have no self-serve connect yet. The design's other providers (Outlook, ElevenLabs, Meta lead ads, IndiaMART, JustDial, Razorpay, TallyPrime, Zoho Books, payroll) are listed by name only, with no claim about what they will do (no connector, no official-doc link recorded). Usage counts (minutes, leads, collected) are left out.
+- Demo seed: a Sales role (own records) for the two sales people, a Godown role, and the godown in-charge invited by phone.
+
+## 2026-12-26: WhatsApp Cloud API (Meta), so RaaS can pass Meta's Tech Provider review
+
+Built: per-business number onboarding, Meta's webhook, sending with delivery statuses, templates submitted to and synced from Meta, bulk messages with approved templates to opted-in contacts, a chatbot (fixed replies first, then the Claude agent, with handover), and Meta's data deletion callback. Plan: docs/plans/2026-12-26-whatsapp.md. Docs read 2026-12-26 (Graph API v27.0):
+
+- Webhook: Meta verifies the URL with `GET hub.mode=subscribe&hub.verify_token&hub.challenge` (we answer the challenge as plain text) and signs each POST with `X-Hub-Signature-256: sha256=<HMAC-SHA256 of the raw body with the app secret>`. Failed deliveries are retried for up to 36 hours, so handlers must dedupe. https://developers.facebook.com/docs/graph-api/webhooks/getting-started/
+- Messages webhook: `entry[].changes[].value` with `metadata.phone_number_id`, `contacts[]` (`profile.name`, `wa_id`, `user_id`) and `messages[]` (`from`, `from_user_id`, `id`, `timestamp`, `type`, `text.body`), and `statuses[]` (sent, delivered, read, failed with `errors[]`; read can arrive without delivered). Button replies: `button.text`/`payload` and `interactive.button_reply`/`list_reply`. https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages , .../messages/status , .../messages/button , .../messages/interactive
+- `from_user_id` is the business-scoped user id of a customer who hides their number. We keep it as a `whatsapp` contact identity and send to it as `recipient` when the contact has no phone.
+- Template news: field `message_template_status_update` with `event`, `message_template_id`, `message_template_name`, `message_template_language`, `reason` and `rejection_info`. https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/message_template_status_update
+- Send: `POST /<PHONE_NUMBER_ID>/messages` with `messaging_product: whatsapp`, `to` (or `recipient`) and `type` text, template or interactive. The answer carries the message id (wamid) that statuses refer to. https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages , https://developers.facebook.com/documentation/business-messaging/whatsapp/reference/whatsapp-business-phone-number/message-api
+- 24-hour customer service window: free-form messages only within 24 hours of the customer's last message; after that only an approved template. The server refuses free text outside the window on a connected number, and the inbox offers a template with its fill-ins. https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages
+- Reply buttons: up to 3, title up to 20 characters, body up to 1,024. https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/interactive-reply-buttons-messages
+- Mark as read with a typing indicator while the AI writes: `POST /<PHONE_NUMBER_ID>/messages {status: read, message_id, typing_indicator: {type: text}}`. https://developers.facebook.com/documentation/business-messaging/whatsapp/typing-indicators , https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/mark-message-as-read
+- Templates: create with `POST /<WABA_ID>/message_templates` (name lowercase with underscores, language, category, components with body text and examples), list with paging, delete by name (or id and name; Meta blocks the name for 30 days). Review can take up to 24 hours. Meta's name of a template is `meta_name(name)`; a renamed template is a new template on Meta. https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/template-management , https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/components , https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview , https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/supported-languages
+- Statuses we map: APPROVED, REINSTATED, UNARCHIVED = approved; REJECTED; PENDING, IN_APPEAL = pending; PAUSED; DISABLED, LOCKED, ARCHIVED, LIMIT_EXCEEDED = disabled; DELETED, PENDING_DELETION = draft. Anything else is ignored.
+- Embedded Signup (v4): the Facebook JS SDK's `FB.login` with `config_id`, `response_type: code`, `override_default_response_type: true`, `extras: {setup: {}}`. A `WA_EMBEDDED_SIGNUP` message event with event `FINISH` carries `phone_number_id` and `waba_id`; the login callback carries a code that lives 5 minutes. https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/implementation
+- Onboarding as a Tech Provider: exchange the code (`GET /oauth/access_token?client_id&client_secret&code`), subscribe our app to the business's WABA (`POST /<WABA_ID>/subscribed_apps`), register the number with a 6-digit PIN (`POST /<PHONE_NUMBER_ID>/register`). https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-customers-as-a-tech-provider , https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/registration
+- Number details for the connect screen: `verified_name`, `display_phone_number`, `quality_rating`. https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/phone-numbers
+- Opt-in: message only people who agreed, and honour opt-outs. STOP, UNSUBSCRIBE and STOP ALL write an `opted_out` consent row (START and SUBSCRIBE write `opted_in`) and get one confirmation; bulk messages go only to contacts whose latest WhatsApp consent is opted in. https://developers.facebook.com/documentation/business-messaging/whatsapp/getting-opt-in
+- Tech Provider path: business verification, App Review with screencasts (sending a message received in WhatsApp; creating a template), advanced access to `whatsapp_business_messaging` and `whatsapp_business_management`. https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/get-started-for-tech-providers
+- Data deletion callback: Meta POSTs `signed_request` (`<sig>.<payload>`, base64url, HMAC-SHA256 with the app secret); we answer `{url, confirmation_code}`. RaaS keeps no Facebook user data from sign-up; Disconnect deletes the business's token. https://developers.facebook.com/documentation/development/create-an-app/app-dashboard/data-deletion-callback
+
+How it is built:
+- Routing: a trigger on `marketing_channelaccount` keeps `core_inboundroute` rows (`whatsapp`, phone number id) and (`whatsapp_waba`, WABA id) for active WhatsApp numbers. The webhook has no tenant; `route_tenant()` names it and the rest runs under RLS. One business per number (`external_id` is unique).
+- A number is live when it is active and its Connection (provider `whatsapp`) holds a sealed token. Not live = demo: messages are saved and stay queued, as before.
+- Each webhook change commits on its own; any failure answers 500 so Meta retries (messages dedupe by wamid; statuses only move forward, failed never overwrites delivered or read).
+- The chatbot runs after the webhook commits, in a thread per webhook (ponytail: a task queue when replies pile up). Order: STOP/START confirmation; then only while the chat's `ai_enabled` is on and nobody handed it over: keyword rule, welcome on the first message, the chat agent (Claude, `ASSISTANT_MODEL`, low effort, server-side fallbacks), else a fallback at most once a day. The agent answers only from the business's instructions and knowledge and ends with `[HANDOVER]` when it cannot; no answer or `[HANDOVER]` hands the chat to staff and notifies admins. New chats start with the bot on when the number has an enabled agent or reply rule.
+- Bulk messages on a live number: `send` checks the template (approved, same number, every gap filled; `{name}` = the contact's name) and queues one template message per opted-in contact; the `marketing.whatsapp_outbox` job (run by `manage.py tick`) sends up to 200 queued messages per number per run, starts scheduled ones that are due (or cancels them with the reason) and marks finished ones done. Delivery counts come from the recipients' statuses.
+- Settings (server env, never in the repo): `WHATSAPP_APP_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_CONFIG_ID` (Embedded Signup configuration), `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_GRAPH_VERSION` (default v27.0).
+- Not built: media download and sending, header or named-parameter templates (sync skips them), editing a rejected template in place (give it a new name), automatic follow-up sequences, per-message pricing.
+
+## 2026-12-26: Hosting on free plans (Render, Neon, Cloudflare Worker)
+Owner asked for free hosting of the API next to the Cloudflare web app, and a free database because Supabase has no room
+left. Pages read 2026-12-26.
+- API on Render's free web service, from `render.yaml` at the repo root (service `raas-api`, region Singapore, root
+  directory `server`, start `gunicorn config.wsgi --threads 4 --timeout 120`). Free limits: the service sleeps after
+  15 minutes without traffic and takes about a minute to wake; 750 free instance hours per workspace per month (one
+  service running all month); no cron jobs, background workers or pre-deploy command; local files are lost on restart.
+  Render sets `RENDER_EXTERNAL_HOSTNAME` (added to `ALLOWED_HOSTS`), `GUNICORN_CMD_ARGS` (bind to port 10000) and
+  `WEB_CONCURRENCY`. Docs: https://render.com/docs/free, https://render.com/docs/deploys,
+  https://render.com/docs/environment-variables, https://render.com/docs/blueprint-spec,
+  https://render.com/docs/python-version (default Python 3.14 for new services, same as local).
+- Migrations run at the end of the build as `raas_owner`, because the pre-deploy command is paid. No health check path:
+  `/api/health` queries Postgres, and frequent checks would keep the database awake.
+- Render's generated values are standard base64, which Fernet refuses (checked with cryptography 51), so
+  `RAAS_ENCRYPTION_KEY` is set by hand. `DJANGO_SECRET_KEY` and `JWT_SECRET` are generated.
+- Database on Neon's free plan: 1 GB storage, 100 CU-hours a month per project, 5 GB egress, no card. The compute scales
+  to zero after 5 idle minutes, fixed on the free plan. Region aws-ap-southeast-1 (Singapore), next to the Render service.
+  Docs: https://neon.com/pricing, https://neon.com/docs/introduction/scale-to-zero,
+  https://neon.com/docs/introduction/regions, https://neon.com/docs/extensions/pg-extensions (btree_gist).
+- Neon roles: roles made in the Neon console join `neon_superuser`, which has BYPASSRLS
+  (https://neon.com/docs/manage/roles). So `raas_owner` and `raas_app` are made with SQL by `server/scripts/neon_setup.sql`;
+  `raas_owner` gets `usage, create on schema public with grant option` (it grants usage to `raas_app`) and btree_gist is
+  created by the project role. Checked locally on a database whose schema `raas_owner` does not own: every migration
+  applies, `raas_app` has no BYPASSRLS, tenants stay isolated, and a tick runs clean.
+- Cloudflare Worker (`client/worker.js`, wired in `client/wrangler.jsonc`): it serves the files and forwards `/api/*` and
+  `/auth/*` to Render (`run_worker_first`), so the web app and API share one site and the `SameSite=Lax` login cookie is
+  sent. Its cron trigger calls `POST /api/jobs/tick`. Free plan: 100,000 requests a day, 5 cron triggers, 10 ms CPU per
+  invocation (waiting on fetch is not CPU). Docs: https://developers.cloudflare.com/workers/static-assets/routing/worker-script/,
+  https://developers.cloudflare.com/workers/configuration/cron-triggers/, https://developers.cloudflare.com/workers/platform/limits/
+- Cron every 14 minutes: keeps Render awake (15-minute limit), and each tick wakes Neon for about 5 minutes, roughly
+  40% of the month at 0.25 CU = about 75 CU-hours, inside the 100. Every minute would keep Neon awake all month
+  (about 186 CU-hours at 0.25 CU) and stop the database partway through the month. Cost of the choice: bulk WhatsApp
+  messages and scheduled sends wait up to 14 minutes. Pin Neon's compute to 0.25 CU so autoscaling does not use the
+  hours faster.
+- `PROXY_SECRET` is shared by the Worker and Django. With it the Worker's `X-Client-IP` replaces `REMOTE_ADDR`
+  (`core/proxy.py`), so public rate limits count visitors, not the Worker; without it the header is ignored, so a direct
+  call to the onrender.com address cannot fake an IP. It also guards `/api/jobs/tick`, which is 404 when the secret is
+  unset. `jobs.run` takes a Postgres advisory lock, so a slow tick and the next never run together.
+- Phone login still needs a Supabase project for Supabase Auth; Continue with Google works without it.
+- Not verified: whether Render appends to or replaces `X-Forwarded-For` (not needed with `X-Client-IP`); Render's
+  free-instance CPU and memory.

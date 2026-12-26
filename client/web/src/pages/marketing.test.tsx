@@ -9,6 +9,7 @@ import WhatsAppPage from './WhatsAppPage';
 import Ads from './marketing/Ads';
 import AiCalls from './marketing/AiCalls';
 import AiTraining from './marketing/AiTraining';
+import Chatbot from './marketing/Chatbot';
 import Audience from './marketing/Audience';
 import Templates from './marketing/Templates';
 import Website from './marketing/Website';
@@ -163,7 +164,7 @@ it('bulk message: counts who agreed, saves the draft, sends it (demo)', async ()
   fireEvent.change(screen.getByLabelText('Message'), { target: { value: '10% off' } });
   fireEvent.click(screen.getByRole('button', { name: /Approve and send/ }));
   expect(await screen.findByRole('status')).toHaveTextContent('7 queued, 3 skipped without consent. Demo: nothing was sent on WhatsApp.');
-  expect(sent('POST', '/marketing/campaigns')).toEqual([{ kind: 'broadcast', name: 'Offer', channel_account: 'wa1', segment: 's1', template: null, body: '10% off', scheduled_at: null }]);
+  expect(sent('POST', '/marketing/campaigns')).toEqual([{ kind: 'broadcast', name: 'Offer', channel_account: 'wa1', segment: 's1', template: null, body: '10% off', variables: [], scheduled_at: null }]);
 });
 
 const IG = { id: 'ig1', channel: 'instagram', display_name: '@asha', display_phone: '', status: 'active' };
@@ -543,4 +544,43 @@ it('contacts: ask a customer for a Google review; clinics have no such button', 
   render(<Contacts />);
   expect(await screen.findByText('Ravi')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Ask for a review' })).not.toBeInTheDocument();
+});
+
+it('chatbot: a keyword reply with buttons and handover', async () => {
+  Object.assign(routes, { '/marketing/channel-accounts': { results: [{ id: 'wa1', channel: 'whatsapp', display_name: 'Asha Salon', display_phone: '+91 98123 00000', status: 'active' }] } });
+  render(<Chatbot />);
+  fireEvent.click(await screen.findByRole('button', { name: 'New reply' }));
+  fireEvent.change(screen.getByLabelText('Words, separated by commas'), { target: { value: 'price, rate' } });
+  fireEvent.change(screen.getByLabelText('Reply'), { target: { value: 'Haircut from 300.' } });
+  fireEvent.change(screen.getByLabelText('Button 1'), { target: { value: 'Book now' } });
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(sent('POST', '/marketing/bot-replies')).toEqual([
+    { channel_account: 'wa1', trigger: 'keyword', keywords: ['price', 'rate'], body: 'Haircut from 300.', buttons: ['Book now'], handover: true, position: 0 }]));
+});
+
+it('whatsapp: connect a test number with ids from the Meta app', async () => {
+  Object.assign(routes, { '/marketing/summary': SUMMARY, '/marketing/conversations': [],
+    '/marketing/whatsapp/status': { missing: [], app_id: '', config_id: '', graph_version: 'v27.0', webhook_url: '', numbers: [] } });
+  render(<WhatsAppPage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Connect with ids from the Meta app' }));
+  fireEvent.change(screen.getByLabelText('WhatsApp Business Account id'), { target: { value: '999' } });
+  fireEvent.change(screen.getByLabelText('Phone number id'), { target: { value: '111' } });
+  fireEvent.change(screen.getByLabelText('Access token'), { target: { value: 'tok' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+  await waitFor(() => expect(sent('POST', '/marketing/whatsapp/connect')).toEqual([{ waba_id: '999', phone_number_id: '111', access_token: 'tok' }]));
+});
+
+it('inbox: after 24 hours a WhatsApp chat sends an approved template with its values', async () => {
+  Object.assign(routes, {
+    '/marketing/templates': { results: [{ id: 'tp1', name: 'follow_up', body: 'Hi {{1}}, still keen?', variables: ['Name'], provider_status: 'approved' }] },
+    '/marketing/conversations': [conv({ channel: 'whatsapp', channel_account: 'wa1', handover_reason: '', urgent_at: null, last_inbound_at: '2026-12-01T10:00:00Z' })],
+  });
+  render(<Inbox />);
+  fireEvent.click(await screen.findByText('Ravi'));
+  expect(await screen.findByText(/last wrote more than 24 hours ago/)).toBeInTheDocument();
+  fireEvent.change(await screen.findByLabelText('Use a template'), { target: { value: 'tp1' } });
+  expect(screen.getByLabelText('Name')).toHaveValue('{name}');
+  fireEvent.click(screen.getByRole('button', { name: 'Send reply' }));
+  await waitFor(() => expect(sent('POST', '/marketing/conversations/c1/messages')).toEqual([{ template: 'tp1', params: ['{name}'] }]));
 });

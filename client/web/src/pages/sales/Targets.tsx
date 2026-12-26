@@ -1,287 +1,134 @@
-// Generated from docs/designs by scripts/design2tsx.py. Sample data from the designs; src/mock.tsx makes
-// the buttons work on it. Wire to the API by hand, then remove this screen from SCREENS in the script.
-import { Mock } from '../../mock';
+import { Target } from 'lucide-react';
+import { type FormEvent, useState } from 'react';
+import { api, useApi } from '../../api';
+import { inr, inrCompact } from '../../format';
+import { Bar, Card, Cards, DataTable, FormError, Panel, iso, pct, td, today, useRun } from '../../kit';
+import { Empty, ErrorNote, Loading, Modal, PageHeader, btn, inputAutoCls, inputCls } from '../../ui';
+import { type Employee, type Kpi, type KpiTarget, type SalesSummary, isRevenue, monthName, useTargets } from './data';
+
+const money = (k: Kpi, n: number) => (isRevenue(k) || k.unit === '₹' ? inrCompact(n * 100) : `${n}${k.unit ? ` ${k.unit}` : ''}`);
 
 export default function Targets() {
+  const [month, setMonth] = useState(today().slice(0, 7));
+  const start = `${month}-01`;
+  const [y, m] = month.split('-').map(Number);
+  const end = iso(new Date(y, m, 0));
+  const t = useTargets(start);
+  const s = useApi<SalesSummary>(`/crm/summary?from=${start}&to=${end < today() ? end : today()}`);
+  const [editing, setEditing] = useState(false);
+
+  const kpis = [...t.kpis.filter((k) => k.period === 'month')].sort((a, b) => Number(isRevenue(b)) - Number(isRevenue(a)));
+  const people = t.employees.filter((e) => e.status !== 'exited' && (e.user_id || t.targets.some((x) => x.employee === e.id)));
+  const target = (k: Kpi, e: Employee) => t.targets.find((x) => x.kpi === k.id && x.employee === e.id);
+  /** Revenue is deals won by the person; other KPIs are what HR counts or someone typed in. */
+  const actual = (k: Kpi, e: Employee) => (isRevenue(k)
+    ? (s.data?.by_owner.find((o) => o.owner_user_id === e.user_id)?.won_paise ?? 0) / 100
+    : Number(target(k, e)?.actual ?? 0));
+  const goal = t.revenueTarget();
+  const won = people.reduce((n, e) => n + (t.revenue ? actual(t.revenue, e) : 0), 0);
+  const onTrack = t.revenue ? people.filter((e) => target(t.revenue!, e) && actual(t.revenue!, e) >= Number(target(t.revenue!, e)!.target)).length : 0;
+
   return (
-    <Mock className="dz min-h-0 flex-1 overflow-y-auto">
-      <div style={{ display: "flex", flexDirection: "column", gap: "20px", padding: "28px 32px 40px", minWidth: "0" }}>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", gap: "16px" }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-            <span style={{ fontSize: "12.5px", fontWeight: "500", color: "#6E6963" }}>Sales</span>
-            <h1 style={{ margin: "0", fontWeight: "600", fontSize: "30px", letterSpacing: "-0.02em" }}>Targets</h1>
-            <p style={{ margin: "0", fontSize: "14px", color: "#5F5B55" }}>
-              Monthly targets for revenue and the daily work that gets there.
-            </p>
+    <div className="min-h-0 flex-1 overflow-y-auto pb-10">
+      <PageHeader title="Targets" breadcrumb="Sales" sub="What each person should bring in this month, and how far they are.">
+        <input type="month" aria-label="Month" value={month} max={today().slice(0, 7)} onChange={(e) => e.target.value && setMonth(e.target.value)} className={inputAutoCls} />
+        {t.allowed && <button type="button" className={btn.primary} onClick={() => setEditing(true)} disabled={!t.employees.length}><Target className="size-4" />Set targets</button>}
+      </PageHeader>
+      {s.error && <ErrorNote message={s.error} />}
+      {!t.allowed ? <Empty title="Targets are kept in HR">Ask the owner for access to HR to see and set targets.</Empty>
+        : !s.data ? <Loading />
+        : !t.employees.length ? <Empty title="No team in HR yet">Add your people in <a className="underline" href="#/hr">Employees</a>, then set their targets here.</Empty>
+        : (
+          <div className="space-y-5 px-6 lg:px-8">
+            <Cards>
+              <Card label={`${monthName(start)} revenue`} value={inrCompact(won * 100)}>{goal ? <span>{pct(won, goal)}% of {inrCompact(goal * 100)}</span> : <span>no revenue target set</span>}</Card>
+              <Card label="Team target" value={goal ? inrCompact(goal * 100) : '–'}><span>sum of everyone's revenue targets</span></Card>
+              <Card label="Reached target" value={`${onTrack} of ${people.length}`}><span>people at or over revenue target</span></Card>
+              <Card label="Still to win" value={goal ? inrCompact(Math.max(0, goal - won) * 100) : '–'}><span>{s.data.open.count} open deals worth {inrCompact(s.data.open.value_paise)}</span></Card>
+            </Cards>
+            <Panel title="Target vs achieved" right={<span>revenue counts deals won by their owner</span>} flush>
+              {kpis.length ? (
+                <DataTable head={['Salesperson', ...kpis.map((k) => k.name)]} minWidth={300 + kpis.length * 200}>
+                  {people.map((e) => (
+                    <tr key={e.id}>
+                      <td className={td}><p className="font-medium">{e.name}</p><p className="text-xs text-ink-soft">{e.designation}</p></td>
+                      {kpis.map((k) => {
+                        const goalOf = Number(target(k, e)?.target ?? 0), got = actual(k, e);
+                        return (
+                          <td key={k.id} className={`${td} w-52`}>
+                            {goalOf ? <div className="space-y-1">
+                              <p className="num text-[13px]"><span className="font-medium">{money(k, got)}</span> <span className="text-ink-soft">of {money(k, goalOf)}</span></p>
+                              <Bar value={got} max={goalOf} tone={got >= goalOf ? 'coral' : 'ink'} />
+                            </div> : <span className="text-xs text-ink-soft">no target{got ? `, ${money(k, got)} so far` : ''}</span>}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </DataTable>
+              ) : <Empty title="No targets yet">Set targets to give each person a monthly revenue goal.</Empty>}
+            </Panel>
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-            <div role="group" aria-label="Period" style={{ display: "flex", padding: "3px", border: "1px solid #E2DED7", borderRadius: "10px", background: "#FFFFFF" }}>
-              <button aria-pressed="true" style={{ minHeight: "36px", padding: "0 12px", border: "0", borderRadius: "7px", background: "#141414", fontFamily: "inherit", fontSize: "13px", fontWeight: "500", color: "#FFFFFF", cursor: "pointer" }}>December</button>
-              <button style={{ minHeight: "36px", padding: "0 12px", border: "0", borderRadius: "7px", background: "transparent", fontFamily: "inherit", fontSize: "13px", color: "#5F5B55", cursor: "pointer" }}>Quarter</button>
-            </div>
-            <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "44px", padding: "0 16px", borderRadius: "10px", border: "0", background: "#FF4D31", color: "#141414", fontWeight: "600", fontFamily: "inherit", fontSize: "13.5px", whiteSpace: "nowrap", cursor: "pointer" }}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 5v14M5 12h14" />
-              </svg>
-              Set targets
-            </button>
-          </div>
+        )}
+      {editing && <SetTargets start={start} people={t.employees.filter((e) => e.status !== 'exited')} kpis={kpis} targets={t.targets}
+        onClose={() => setEditing(false)} onDone={() => { setEditing(false); t.reload(); }} />}
+    </div>
+  );
+}
+
+/** One input per person and monthly KPI. Makes the Revenue KPI the first time. */
+function SetTargets({ start, people, kpis, targets, onClose, onDone }: {
+  start: string; people: Employee[]; kpis: Kpi[]; targets: KpiTarget[]; onClose: () => void; onDone: () => void;
+}) {
+  const [revenue] = useState(() => kpis.find(isRevenue));
+  const cols = revenue ? kpis : [{ id: 'new', name: 'Revenue', unit: '₹', period: 'month', metric_key: '' } as Kpi, ...kpis];
+  const key = (k: string, e: string) => `${k}:${e}`;
+  const [v, setV] = useState<Record<string, string>>(() =>
+    Object.fromEntries(targets.filter((x) => x.period_start === start).map((x) => [key(x.kpi, x.employee), String(Number(x.target))])));
+  const { run, busy, error } = useRun(onDone);
+
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    run(async () => {
+      const made = revenue ?? (Object.entries(v).some(([k, x]) => k.startsWith('new:') && x)
+        ? await api<Kpi>('/hrms/kpis', { method: 'POST', body: { name: 'Revenue', unit: '₹', period: 'month' } }) : undefined);
+      for (const k of cols) for (const p of people) {
+        const raw = v[key(k.id, p.id)];
+        const kpi = k.id === 'new' ? made?.id : k.id;
+        if (!kpi || raw === undefined) continue;
+        const had = targets.find((x) => x.kpi === kpi && x.employee === p.id && x.period_start === start);
+        if (had && raw === '') await api(`/hrms/kpi-targets/${had.id}`, { method: 'DELETE' });
+        else if (had && Number(raw) !== Number(had.target)) await api(`/hrms/kpi-targets/${had.id}`, { method: 'PATCH', body: { target: raw } });
+        else if (!had && raw !== '') await api('/hrms/kpi-targets', { method: 'POST', body: { kpi, employee: p.id, period_start: start, target: raw } });
+      }
+    });
+  };
+
+  return (
+    <Modal title={`Targets for ${monthName(start)}`} onClose={onClose}>
+      <form onSubmit={save} className="space-y-4">
+        <div className="overflow-x-auto">
+          <table className="w-full text-[13px]">
+            <thead className="text-xs text-ink-soft"><tr><th className="py-1.5 text-left font-medium">Person</th>{cols.map((k) => <th key={k.id} className="px-1 text-left font-medium">{k.name}{k.unit && ` (${k.unit})`}</th>)}</tr></thead>
+            <tbody className="divide-y divide-line">
+              {people.map((p) => (
+                <tr key={p.id}>
+                  <td className="py-2 pr-2">{p.name}</td>
+                  {cols.map((k) => (
+                    <td key={k.id} className="px-1 py-1.5">
+                      <input inputMode="decimal" aria-label={`${k.name} target for ${p.name}`} value={v[key(k.id, p.id)] ?? ''} placeholder="–"
+                        onChange={(e) => setV({ ...v, [key(k.id, p.id)]: e.target.value.replace(/[^\d.]/g, '') })} className={`${inputCls} min-w-24`} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
-          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 320px", gap: "16px", alignItems: "start" }}>
-            <section aria-labelledby="targets-h59" style={{ display: "flex", flexDirection: "column", gap: "0px", padding: "0", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px", overflow: "hidden", minWidth: "0" }}>
-              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px", padding: "18px 22px 14px" }}>
-                <h2 id="targets-h59" style={{ margin: "0", fontSize: "18px", fontWeight: "600" }}>December targets</h2>
-                <div style={{ fontSize: "12.5px", color: "#6E6963", display: "flex", alignItems: "center", gap: "8px" }}>
-                  <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #141414", background: "#141414", color: "#FFFFFF", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Set targets</button>
-                </div>
-              </div>
-              <div style={{ overflowX: "auto" }}>
-                <table className="t" style={{ minWidth: "860px" }}>
-                  <thead>
-                    <tr>
-                      <th scope="col" style={{ width: "18%" }}>Salesperson</th>
-                      <th scope="col" style={{ width: "22%" }}>Revenue</th>
-                      <th scope="col" style={{ width: "20%" }}>Meetings</th>
-                      <th scope="col" style={{ width: "20%" }}>Calls per day</th>
-                      <th scope="col" style={{ width: "20%" }}>Follow-ups on time</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: "10px" }}>
-                          <span style={{ width: "30px", height: "30px", flex: "none", borderRadius: "50%", background: "#E3EDF7", color: "#1F5785", display: "grid", placeItems: "center", fontSize: "10.2px", fontWeight: "600" }}>PS</span>
-                          Priya S.
-                        </span>
-                      </th>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>₹10.9 L of ₹12.5 L</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: "120px" }}>
-                              <div style={{ flex: "1" }}>
-                                <div style={{ height: "6px", borderRadius: "999px", background: "#F1EEE9", overflow: "hidden" }}>
-                                  <div style={{ width: "87%", height: "100%", background: "#141414", borderRadius: "999px" }} />
-                                </div>
-                              </div>
-                              <span style={{ fontSize: "12px" }}>87%</span>
-                            </div>
-                          </span>
-                        </div>
-                      </td>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>14 of 18</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: "120px" }}>
-                              <div style={{ flex: "1" }}>
-                                <div style={{ height: "6px", borderRadius: "999px", background: "#F1EEE9", overflow: "hidden" }}>
-                                  <div style={{ width: "78%", height: "100%", background: "#141414", borderRadius: "999px" }} />
-                                </div>
-                              </div>
-                              <span style={{ fontSize: "12px" }}>78%</span>
-                            </div>
-                          </span>
-                        </div>
-                      </td>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>31 avg · target 30</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: "120px" }}>
-                              <div style={{ flex: "1" }}>
-                                <div style={{ height: "6px", borderRadius: "999px", background: "#F1EEE9", overflow: "hidden" }}>
-                                  <div style={{ width: "100%", height: "100%", background: "#141414", borderRadius: "999px" }} />
-                                </div>
-                              </div>
-                              <span style={{ fontSize: "12px" }}>103%</span>
-                            </div>
-                          </span>
-                        </div>
-                      </td>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>94%</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: "120px" }}>
-                              <div style={{ flex: "1" }}>
-                                <div style={{ height: "6px", borderRadius: "999px", background: "#F1EEE9", overflow: "hidden" }}>
-                                  <div style={{ width: "94%", height: "100%", background: "#141414", borderRadius: "999px" }} />
-                                </div>
-                              </div>
-                              <span style={{ fontSize: "12px" }}>94%</span>
-                            </div>
-                          </span>
-                        </div>
-                      </td>
-                    </tr>
-                    <tr>
-                      <th scope="row" style={{ fontWeight: "500" }}>
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: "10px" }}>
-                          <span style={{ width: "30px", height: "30px", flex: "none", borderRadius: "50%", background: "#EDE6DC", color: "#5A4A36", display: "grid", placeItems: "center", fontSize: "10.2px", fontWeight: "600" }}>MJ</span>
-                          Mehul J.
-                        </span>
-                      </th>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>₹7.5 L of ₹12.5 L</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: "120px" }}>
-                              <div style={{ flex: "1" }}>
-                                <div style={{ height: "6px", borderRadius: "999px", background: "#F1EEE9", overflow: "hidden" }}>
-                                  <div style={{ width: "60%", height: "100%", background: "#141414", borderRadius: "999px" }} />
-                                </div>
-                              </div>
-                              <span style={{ fontSize: "12px" }}>60%</span>
-                            </div>
-                          </span>
-                        </div>
-                      </td>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>12 of 18</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: "120px" }}>
-                              <div style={{ flex: "1" }}>
-                                <div style={{ height: "6px", borderRadius: "999px", background: "#F1EEE9", overflow: "hidden" }}>
-                                  <div style={{ width: "67%", height: "100%", background: "#141414", borderRadius: "999px" }} />
-                                </div>
-                              </div>
-                              <span style={{ fontSize: "12px" }}>67%</span>
-                            </div>
-                          </span>
-                        </div>
-                      </td>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>24 avg · target 30</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: "120px" }}>
-                              <div style={{ flex: "1" }}>
-                                <div style={{ height: "6px", borderRadius: "999px", background: "#F1EEE9", overflow: "hidden" }}>
-                                  <div style={{ width: "80%", height: "100%", background: "#141414", borderRadius: "999px" }} />
-                                </div>
-                              </div>
-                              <span style={{ fontSize: "12px" }}>80%</span>
-                            </div>
-                          </span>
-                        </div>
-                      </td>
-                      <td>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span>81%</span>
-                          <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: "120px" }}>
-                              <div style={{ flex: "1" }}>
-                                <div style={{ height: "6px", borderRadius: "999px", background: "#F1EEE9", overflow: "hidden" }}>
-                                  <div style={{ width: "81%", height: "100%", background: "#141414", borderRadius: "999px" }} />
-                                </div>
-                              </div>
-                              <span style={{ fontSize: "12px" }}>81%</span>
-                            </div>
-                          </span>
-                        </div>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </section>
-            <section aria-labelledby="targets-h58" style={{ display: "flex", flexDirection: "column", gap: "4px", padding: "22px", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px", overflow: "hidden", minWidth: "0" }}>
-              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
-                <h2 id="targets-h58" style={{ margin: "0", fontSize: "18px", fontWeight: "600" }}>Incentive this month</h2>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "14px", padding: "10px 0" }}>
-                <span style={{ flex: "none", display: "flex" }}>
-                  <span style={{ width: "32px", height: "32px", flex: "none", borderRadius: "50%", background: "#E3EDF7", color: "#1F5785", display: "grid", placeItems: "center", fontSize: "10.9px", fontWeight: "600" }}>PS</span>
-                </span>
-                <div style={{ flex: "1", minWidth: "0", display: "flex", flexDirection: "column", gap: "2px" }}>
-                  <span style={{ fontSize: "14px", fontWeight: "500" }}>Priya S.</span>
-                  <span style={{ fontSize: "12.5px", color: "#5F5B55" }}>1% of revenue above ₹10 L</span>
-                </div>
-                <span style={{ fontSize: "16px", fontWeight: "600" }}>₹9,000</span>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "14px", padding: "10px 0", borderTop: "1px solid #EEEBE6" }}>
-                <span style={{ flex: "none", display: "flex" }}>
-                  <span style={{ width: "32px", height: "32px", flex: "none", borderRadius: "50%", background: "#EDE6DC", color: "#5A4A36", display: "grid", placeItems: "center", fontSize: "10.9px", fontWeight: "600" }}>MJ</span>
-                </span>
-                <div style={{ flex: "1", minWidth: "0", display: "flex", flexDirection: "column", gap: "2px" }}>
-                  <span style={{ fontSize: "14px", fontWeight: "500" }}>Mehul J.</span>
-                  <span style={{ fontSize: "12.5px", color: "#5F5B55" }}>Starts above ₹10 L</span>
-                </div>
-                <span style={{ fontSize: "16px", fontWeight: "600" }}>₹0</span>
-              </div>
-              <p style={{ margin: "8px 0 0", fontSize: "12.5px", color: "#5F5B55" }}>Rule set by you · paid with salary through payroll sync.</p>
-            </section>
-          </div>
-          <section aria-labelledby="targets-h57" style={{ display: "flex", flexDirection: "column", gap: "16px", padding: "22px", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px", overflow: "hidden", minWidth: "0" }}>
-            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
-              <h2 id="targets-h57" style={{ margin: "0", fontSize: "18px", fontWeight: "600" }}>Target vs achieved</h2>
-              <div style={{ fontSize: "12.5px", color: "#6E6963", display: "flex", alignItems: "center", gap: "8px" }}>Last 6 months</div>
-            </div>
-            <div style={{ display: "flex", gap: "6px", paddingTop: "6px" }}>
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px", flex: "1" }}>
-                <div style={{ height: "170px", display: "flex", alignItems: "flex-end", gap: "4px" }}>
-                  <div style={{ width: "18px", height: "96px", borderRadius: "4px 4px 0 0", background: "#E2DED7" }} />
-                  <div style={{ width: "18px", height: "86px", borderRadius: "4px 4px 0 0", background: "#141414" }} />
-                </div>
-                <span style={{ fontSize: "12px", color: "#5F5B55" }}>Jul</span>
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px", flex: "1" }}>
-                <div style={{ height: "170px", display: "flex", alignItems: "flex-end", gap: "4px" }}>
-                  <div style={{ width: "18px", height: "106px", borderRadius: "4px 4px 0 0", background: "#E2DED7" }} />
-                  <div style={{ width: "18px", height: "95px", borderRadius: "4px 4px 0 0", background: "#141414" }} />
-                </div>
-                <span style={{ fontSize: "12px", color: "#5F5B55" }}>Aug</span>
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px", flex: "1" }}>
-                <div style={{ height: "170px", display: "flex", alignItems: "flex-end", gap: "4px" }}>
-                  <div style={{ width: "18px", height: "106px", borderRadius: "4px 4px 0 0", background: "#E2DED7" }} />
-                  <div style={{ width: "18px", height: "114px", borderRadius: "4px 4px 0 0", background: "#FF4D31" }} />
-                </div>
-                <span style={{ fontSize: "12px", color: "#5F5B55" }}>Sep</span>
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px", flex: "1" }}>
-                <div style={{ height: "170px", display: "flex", alignItems: "flex-end", gap: "4px" }}>
-                  <div style={{ width: "18px", height: "117px", borderRadius: "4px 4px 0 0", background: "#E2DED7" }} />
-                  <div style={{ width: "18px", height: "131px", borderRadius: "4px 4px 0 0", background: "#FF4D31" }} />
-                </div>
-                <span style={{ fontSize: "12px", color: "#5F5B55" }}>Oct</span>
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px", flex: "1" }}>
-                <div style={{ height: "170px", display: "flex", alignItems: "flex-end", gap: "4px" }}>
-                  <div style={{ width: "18px", height: "133px", borderRadius: "4px 4px 0 0", background: "#E2DED7" }} />
-                  <div style={{ width: "18px", height: "166px", borderRadius: "4px 4px 0 0", background: "#FF4D31" }} />
-                </div>
-                <span style={{ fontSize: "12px", color: "#5F5B55" }}>Nov</span>
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px", flex: "1" }}>
-                <div style={{ height: "170px", display: "flex", alignItems: "flex-end", gap: "4px" }}>
-                  <div style={{ width: "18px", height: "133px", borderRadius: "4px 4px 0 0", background: "#E2DED7" }} />
-                  <div style={{ width: "18px", height: "98px", borderRadius: "4px 4px 0 0", background: "#141414" }} />
-                </div>
-                <span style={{ fontSize: "12px", color: "#5F5B55" }}>Dec*</span>
-              </div>
-            </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", fontSize: "12.5px", color: "#5F5B55" }}>
-              <span style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                <span style={{ width: "10px", height: "10px", borderRadius: "3px", background: "#E2DED7" }} />
-                Target
-              </span>
-              <span style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                <span style={{ width: "10px", height: "10px", borderRadius: "3px", background: "#141414" }} />
-                Achieved
-              </span>
-              <span style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                <span style={{ width: "10px", height: "10px", borderRadius: "3px", background: "#FF4D31" }} />
-                Target beaten
-              </span>
-              <span>* December so far · ₹ lakh</span>
-            </div>
-          </section>
-        </div>
-      </div>
-    </Mock>
+        <p className="text-xs text-ink-soft">Leave a box empty for no target. Revenue is in rupees: {inr(5000000)} is 50000.</p>
+        <FormError message={error} />
+        <div className="flex justify-end"><button type="submit" className={btn.primary} disabled={busy}>Save targets</button></div>
+      </form>
+    </Modal>
   );
 }

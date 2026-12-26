@@ -3,12 +3,14 @@
 import datetime
 import uuid
 
-from django.db import connection, transaction
+from django.db import connection, connections, transaction
+from django.test import RequestFactory
 
 from core import gst, jobs
 from core.access import can
 from core.auth import AuthUser
 from core.numbering import fy_label, next_number
+from core.proxy import TrustedProxy
 from core.secrets import seal, unseal
 from core.tenancy import tenant_context
 
@@ -85,3 +87,27 @@ def test_jobs_run_per_active_tenant_as_app_role(two_tenants):
     finally:
         jobs._jobs.pop("test.seen")
         jobs._jobs.pop("test.boom")
+
+
+def test_tick_endpoint_needs_the_proxy_secret_and_runs_one_at_a_time(db, settings, client, monkeypatch):
+    assert client.post("/api/jobs/tick").status_code == 404  # no PROXY_SECRET: the endpoint does not exist
+    settings.PROXY_SECRET = "s3cret"
+    assert client.post("/api/jobs/tick", HTTP_X_PROXY_SECRET="wrong").status_code == 403
+    monkeypatch.setattr(jobs, "_run", lambda *a: 3)
+    assert client.post("/api/jobs/tick", HTTP_X_PROXY_SECRET="s3cret").json() == {"failures": 3}
+
+    other = connections.create_connection("default")  # a second tick, still running in another process
+    try:
+        other.cursor().execute("select pg_advisory_lock(%s)", [jobs.TICK_LOCK])
+        monkeypatch.setattr(jobs, "_run", lambda *a: 1 / 0)
+        assert jobs.run() == 0  # skipped, not run twice
+    finally:
+        other.close()
+
+    # The visitor IP from the Worker counts only with the secret.
+    seen = {}
+    mw = TrustedProxy(lambda r: seen.setdefault("ip", r.META["REMOTE_ADDR"]))
+    mw(RequestFactory().get("/", HTTP_X_CLIENT_IP="1.2.3.4", HTTP_X_PROXY_SECRET="nope"))
+    assert seen.pop("ip") == "127.0.0.1"
+    mw(RequestFactory().get("/", HTTP_X_CLIENT_IP="1.2.3.4", HTTP_X_PROXY_SECRET="s3cret"))
+    assert seen.pop("ip") == "1.2.3.4"

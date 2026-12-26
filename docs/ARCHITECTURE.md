@@ -22,7 +22,8 @@ server/             all backend
     contacts.py     phone normalising, dedupe by identity, merge, custom field validation
     approvals.py    approval request/decide; catalog.py price lookup; numbering.py document numbers
     gst.py          GST arithmetic; secrets.py Fernet for connection secrets; notify.py in-app notifications
-    jobs.py         @every periodic jobs, run by `manage.py tick` per active tenant
+    jobs.py         @every periodic jobs, run per active tenant by `manage.py tick` or `POST /api/jobs/tick`; one tick at a time (advisory lock)
+    proxy.py        trusts the visitor IP from the Cloudflare Worker only with PROXY_SECRET
     modules.py      ModuleConfig: loads each module's handlers.py, jobs.py and dashboard.py on startup
     dashboard.py    GET /api/dashboard: modules add a section with @section(name, perm); each user gets only the sections they may see
     public.py       endpoints without sign-in: tenant from the page slug, rate limits, honeypot
@@ -67,11 +68,14 @@ docs/               SPEC, ARCHITECTURE, DATABASE (target schema), ROADMAP, DECIS
 - `marketplace.response_sent` → CRM in the seller's business opens a lead for the buyer. The buyer gets a vendor contact.
 - The contact page timeline is all events for that contact.
 
-## Marketing: WhatsApp (current state)
-- `services.ingest_inbound()` is the single entry for inbound messages: dedupe by provider message id, normalise phone to E.164, find/create contact via `ContactIdentity`, upsert conversation, store message, record event.
-- Outbound replies are stored with status `queued`. No provider adapter yet (WhatsApp Cloud API facts unverified).
+## Marketing: WhatsApp (Meta Cloud API)
+- `modules/marketing/whatsapp.py` is the Graph API client (urllib, no SDK): send, mark read, templates, Embedded Signup onboarding, webhook signature and `signed_request` checks. Facts and links: docs/DECISIONS.md, "WhatsApp Cloud API".
+- Meta's webhook (`whatsapp_views.webhook`, no sign-in) checks `X-Hub-Signature-256`, then turns the phone number id (or the WABA id, for template news) into a tenant with `route_tenant()`. The `marketing_whatsapp_route()` trigger keeps those `core_inboundroute` rows in step with active WhatsApp numbers. Everything after runs in `tenant_context()` under RLS.
+- `services.ingest_inbound()` is the single entry for inbound messages: dedupe by provider message id, normalise phone to E.164 (or keep WhatsApp's business-scoped id as a `whatsapp` contact identity), find/create contact via `ContactIdentity`, upsert conversation, store message, record event. STOP/START write consent rows.
+- A number is live when it has an active `Connection` (provider `whatsapp`) with a sealed token (`services.live()`). `send_message()` sends at once on a live number (free text only inside the 24-hour window, otherwise an approved template) and leaves the message queued otherwise (demo). Statuses from the webhook only move forward and are mirrored on bulk-message recipients.
+- The chatbot (`bot.respond`) runs after the webhook commits, in a background thread: reply rules (`BotReply`) first, then the chat `Agent` on Claude, with handover to staff.
+- Bulk messages and scheduled sends go through the `marketing.whatsapp_outbox` job (each tick; in production the Worker's cron, every 14 minutes).
 - Dev only: `POST /api/marketing/dev/inbound` stands in for the webhook.
-- Open design point for the real webhook: it arrives without tenant context, but `ChannelAccount` is RLS-protected. Needs a narrow lookup (e.g. a `security definer` function returning tenant_id by sender id).
 
 ## API (all under /api, tenant required unless noted)
 Router resources (`core/api.py`): list is `GET <path>` with cursor pagination `{next, previous, results}` (`?limit=` up to 500), exact-match filters as query params (comma = any of, `null`), `?q=` search; item is `<path>/{id}` (GET/PATCH/PUT/DELETE as allowed). Permission code `<module>.<object>.<verb>` per action. Database rule violations return 409 (`conflict`, `in_use`), RLS/grant refusals 403. A field named `*_user_id` or `*_user_ids` must hold active members of the tenant (400 otherwise); a value left unchanged on update is not checked again.
@@ -79,6 +83,7 @@ Router resources (`core/api.py`): list is `GET <path>` with cursor pagination `{
 | Method | Path | Notes |
 |---|---|---|
 | GET | health | no auth |
+| POST | jobs/tick | no tenant; `X-Proxy-Secret` = `PROXY_SECRET` (404 when unset, 403 when wrong); runs every job, `{failures}` |
 | GET | me | signed in, no tenant: memberships, each with the business's `industry` |
 | POST | tenants | signed in, no tenant: create a business, caller becomes owner, industry template applied |
 | GET/PATCH | tenant | settings; POST tenant/close (owner) |
@@ -159,12 +164,17 @@ Router resources (`core/api.py`): list is `GET <path>` with cursor pagination `{
 | GET/POST | marketing/consents | `?contact=&channel=&status=`; append-only (no PATCH or DELETE), latest first; the server sets `captured_at`; rows carry `contact_name` |
 | GET/PATCH | marketing/conversations | `?status=`; rows carry `channel_account`; PATCH `{ai_enabled, status, assignee_user_id}` only; turning the AI back on clears `handover_reason` and `urgent_at` |
 | router | marketing/segments | `filter`: `{stage, source, tags, language}` (checked); GET segments/audience `?channel=&segment=` gives `{contacts, agreed, opted_out}` from the consent ledger |
-| router | marketing/campaigns | rows carry `channel` (from the channel account); POST {id}/send writes recipients for the segment's contacts who agreed (nothing is sent) |
-| router | marketing/templates | `provider_status` may be set only to draft or pending; editing the words sends it back to draft; `variables[i]` names what `{{i+1}}` stands for (Name, Date…) |
+| router | marketing/campaigns | rows carry `channel` (from the channel account), `variables` (values for the template's gaps, `{name}` = contact's name) and `delivery` (recipients by status); POST {id}/send writes recipients for the segment's contacts who agreed. On a live WhatsApp number it needs an approved template with every gap filled, queues one template message each (or schedules when `scheduled_at` is ahead); otherwise nothing is sent (demo) |
+| router | marketing/templates | `provider_status` may be set only to draft or pending; pending on a live WhatsApp number submits it to Meta (`external_id`, `rejection_reason` read only); editing the words sends it back to draft, a new name or language drops the Meta id; DELETE also deletes it on Meta; `variables[i]` names what `{{i+1}}` stands for (Name, Date…) |
+| router | marketing/bot-replies | WhatsApp reply rules: `{channel_account, trigger: welcome|keyword|fallback, keywords, body, buttons (≤3, 20 letters), handover, position, enabled}`; needs `marketing.bot.*` |
 | router | marketing/posts, marketing/post-targets | posts carry `targets` with `channel_account`, `status`, `error` and `metrics` (`url`: the post on Google); `?from=&to=` by `scheduled_at`. Job `marketing.google_posts` publishes due approved posts to the Google profile |
 | router | marketing/agents | `?kind=&enabled=`; `handover_rules`: `{urgent_words, staff_words, handover, ...}`, word lists checked and lowercased |
 | GET | marketing/summary | `?from=&to=`; also `revenue_paise {total, by_channel}`: payments received, credited to the channel the contact came from; `waiting_approval {campaigns, posts, reviews, ads}`; `needs_you`: open chats with the AI off or handed over. The sidebar badges read it every 60 s |
-| GET/POST | marketing/conversations/{id}/messages | POST `{body}` queues a reply |
+| GET/POST | marketing/conversations/{id}/messages | POST `{body}` or `{template, params}`; sent at once on a live WhatsApp number (free text only within 24 hours of the customer's last message: else 400), queued otherwise. Rows carry `status`, `error`, `template` |
+| GET/POST | marketing/whatsapp/webhook | no sign-in: Meta's verify (GET) and events (POST, signed) |
+| GET/POST | marketing/whatsapp/data-deletion | no sign-in: Meta's data deletion callback (`signed_request`) and its status page |
+| GET | marketing/whatsapp/status | `{missing, app_id, config_id, graph_version, webhook_url, numbers: [{id, display_phone, phone_number_id, waba_id, quality_rating, status, live}]}` |
+| POST | marketing/whatsapp/connect, disconnect, templates/sync | connect `{waba_id, phone_number_id, code or access_token, pin?}` (needs marketing.channel.edit); disconnect `{id}`; sync reads every template from Meta `{updated, added}` (needs marketing.template.edit) |
 | POST | marketing/conversations/{id}/read | |
 | GET | marketing/google/oauth/start, marketing/google/oauth/callback | connect Business Profile and Ads; separate from Google login |
 | GET | marketing/google/ads-accounts | `{accounts: [{id, name, login_id}], error}`, asked live from Google |
@@ -173,6 +183,7 @@ Router resources (`core/api.py`): list is `GET <path>` with cursor pagination `{
 | GET/POST/DELETE | marketing/google/photos | `{photos: [{name, url, thumb, category, at}]}`; POST `{url, category}` (public https link), DELETE `?name=` (this profile's only); needs marketing.channel.edit; `marketing.photo_added` / `photo_removed` events |
 | POST | marketing/review-requests | `{contact}`: queues the Google review link on WhatsApp (needs marketing.review.edit, WhatsApp consent; never for clinics). Handler on `booking.attended` does the same when the reviews autopilot is on (`modules/marketing/handlers.py`) |
 | GET/POST | marketing/google/health | `{billing: ready|pending|missing, verification, call, location, errors}`; POST `{add: "call", phone}` or `{add: "location"}` adds that extra to every ad on Google (needs marketing.ad.edit; `marketing.ad_extra_added` event; `modules/marketing/google_health.py`) |
+| jobs | marketing.whatsapp_outbox | each tick: due scheduled bulk messages start, up to 200 queued WhatsApp messages per live number are sent, finished bulk messages are marked done |
 | jobs | marketing.google_sync, google_posts, google_conversions | hourly numbers, ad verdicts, cap, reviews; due Google posts each tick; finished bookings from ad clicks to Google Ads (only with `GOOGLE_SEND_CONVERSIONS`) (`modules/marketing/jobs.py`) |
 | GET | marketing/google/status | connection and choices; while no location is saved it asks Google again |
 | GET | marketing/google/analytics | `?days=`; `{gbp_performance, profile, reviews, review_count, average_rating, ads_summary, errors}`, asked live from Google |
@@ -186,3 +197,14 @@ Router resources (`core/api.py`): list is `GET <path>` with cursor pagination `{
 Tokens in `client/tokens`. Navy ink sidebar grouped by module (unbuilt Marketing channels shown as "Soon"), top bar with customer search and connection status, cool paper background, indigo for actions and selection, marigold reserved for results (what customers pay for), one colour per lead stage. Instrument Sans, tabular numerals for figures, `en-IN` formats (₹ with lakh grouping, DD MMM YYYY). Icons: lucide-react.
 
 Results page: a dark hero panel with the 30-day qualified-lead count, trend vs the previous 30 days, a running-total chart (`src/chart.tsx`, crosshair tooltip, screen-reader table) and four pipeline figures; then pipeline by stage, who is waiting, the result ledger and recent activity. Inbox: three panes with filters, date separators, a stage stepper and contact history. Leads: kanban with stage colours, values and result badges.
+
+## Deployment (free plans; DECISIONS "Hosting on free plans")
+```
+browser -> Cloudflare Worker "raas" (client/wrangler.jsonc, client/worker.js)
+             files: client/web/dist
+             /api/*, /auth/*  -> Render web service raas-api (render.yaml, gunicorn) -> Neon Postgres (Singapore)
+             cron */14        -> POST /api/jobs/tick
+```
+- One site for web and API, so the login cookie works and the web app keeps calling relative `/api` (`VITE_BACKEND_URL` empty).
+- Render builds from `server/`, migrates as `raas_owner`, then serves as `raas_app` (`DATABASE_URL`). Neon roles: `server/scripts/neon_setup.sql`.
+- Meta and Google callbacks can use either the Worker's address or the onrender.com one; the Google login callback must use the Worker's, so the cookie lands on the web app's site.

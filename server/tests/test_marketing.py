@@ -135,15 +135,18 @@ def test_seed_demo_is_idempotent(db):
     call_command("seed_demo")
     call_command("seed_demo", reset=True)
     with tenant_context(DEMO_TENANT_ID):
-        assert (Contact.objects.count(), Conversation.objects.count(), Deal.objects.count()) == (13, 13, 13)
-        assert Result.objects.count() == 6  # every story that reached qualified or won
+        assert (Contact.objects.count(), Conversation.objects.count(), Deal.objects.count()) == (27, 13, 20)  # + walk-in, two suppliers, the CA, six expo cards, a marketplace buyer and three marketplace sellers
+        from modules.booking.models import Attendee
+
+        assert Attendee.objects.count() == 12  # the sales meetings
+        assert Result.objects.count() == 6  # every story that reached qualified or won (expo leads are not marketing results)
     c = client_for(DEMO_USER_ID, Tenant(id=DEMO_TENANT_ID))
     daily = c.get("/api/results/daily?days=30").json()
     assert len(daily) == 30 and sum(d["value"] for d in daily) == 6
     assert sum(1 for d in daily if d["value"]) > 1  # spread over several days, not one spike
     recent = c.get("/api/results").json()
     assert len(recent) == 6 and recent[0]["source"]["type"] == "deal_stage_changed" and recent[0]["contact_name"]
-    assert c.get("/api/activity").json()[0]["contact_name"]
+    assert any(a["contact_name"] for a in c.get("/api/activity").json())  # HR events have no contact
 
 
 def test_marketing_records_and_summary(wa, two_tenants):

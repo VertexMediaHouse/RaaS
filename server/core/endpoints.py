@@ -125,6 +125,26 @@ class MembershipViewSet(TenantViewSet):
         self._guard(instance, removing=True)
         instance.delete()
 
+    @action(detail=False, methods=["post"], verb="create")
+    def invite(self, request):
+        """{display_name, phone or email, role, custom_role?}: a membership that waits until someone signs in with that
+        verified phone or email (see /me). Nothing is sent: tell them yourself."""
+        d = request.data
+        phone = normalize_phone(str(d.get("phone") or "")) if d.get("phone") else ""
+        email = str(d.get("email") or "").strip().lower()
+        if d.get("phone") and not phone:
+            raise ValidationError({"phone": "Not a phone number"})
+        if not phone and not email:
+            raise ValidationError("Give a phone or an email")
+        taken = m.Membership.objects.filter(tenant_id=request.user.tenant_id).exclude(status="disabled")
+        if (phone and taken.filter(phone=phone).exists()) or (email and taken.filter(email__iexact=email).exists()):
+            raise ValidationError("Already in your team or invited")
+        s = self.get_serializer(data={**d, "phone": phone, "email": email, "user_id": str(uuid.uuid4()), "status": "invited"})
+        s.is_valid(raise_exception=True)
+        self._guard(new_role=s.validated_data.get("role"))
+        s.save(tenant_id=request.user.tenant_id)
+        return Response(s.data, status=201)
+
 
 r.register("members", MembershipViewSet, basename="member")
 r.register("roles", crud(m.Role, "core.role", search=("name",), ordering="name"))

@@ -241,6 +241,8 @@ export const Field = ({ label, children }: { label: string; children: ReactNode 
 );
 
 export const inputCls = 'w-full rounded-[10px] border border-line bg-surface px-3 py-2 text-[13.5px] font-normal text-ink';
+/** inputCls for a field as wide as its content (times, dates, short selects). `${inputCls} w-auto` does not work: w-full wins. */
+export const inputAutoCls = inputCls.replace('w-full ', '');
 export const btn = {
   primary: 'inline-flex min-h-10 items-center justify-center gap-2 rounded-[10px] bg-coral px-4 text-[13.5px] font-semibold text-white hover:bg-coral/90 disabled:opacity-50',
   dark: 'inline-flex min-h-9 items-center justify-center gap-2 rounded-[10px] bg-ink px-3.5 text-[13px] font-medium text-white hover:bg-ink/90 disabled:opacity-50',

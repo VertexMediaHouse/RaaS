@@ -4,7 +4,7 @@ import { Mock } from '../../mock';
 
 export default function WhatsApp() {
   return (
-    <Mock className="dz">
+    <Mock className="dz" note={false}>
       <div style={{ position: "relative", width: "390px", height: "844px", overflow: "hidden", boxSizing: "border-box", background: "#F6F5F2", color: "#141414" }}>
         <div style={{ display: "flex", flexDirection: "column", gap: "18px", padding: "52px 18px 100px" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>

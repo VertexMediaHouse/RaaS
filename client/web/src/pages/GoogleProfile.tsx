@@ -2,7 +2,7 @@
 // photos; what Google says about it. Saving changes the public profile on Google Search and Maps (server: marketing/google_profile.py).
 import { useState } from 'react';
 import { api, useApi } from '../api';
-import { ErrorNote, Field, Modal, btn, inputCls } from '../ui';
+import { ErrorNote, Field, Modal, btn, inputAutoCls, inputCls } from '../ui';
 
 type Hours = { day: string; open: string; close: string };
 type Special = { date: string; closed: boolean; open: string; close: string };
@@ -59,12 +59,12 @@ function Editor({ p, onSaved }: { p: Profile; onSaved: (p: Profile) => void }) {
         <legend className="mb-1 text-[13px] font-medium">Opening hours</legend>
         {f.hours.map((h, i) => (
           <div key={i} className="flex items-center gap-2">
-            <select aria-label={`Day ${i + 1}`} value={h.day} onChange={(e) => set('hours', row(f.hours, i, { day: e.target.value }))} className={`${inputCls} w-auto`}>
+            <select aria-label={`Day ${i + 1}`} value={h.day} onChange={(e) => set('hours', row(f.hours, i, { day: e.target.value }))} className={inputAutoCls}>
               {DAYS.map((d) => <option key={d} value={d}>{day(d)}</option>)}
             </select>
-            <input aria-label={`Opens ${i + 1}`} type="time" value={h.open} onChange={(e) => set('hours', row(f.hours, i, { open: e.target.value }))} className={`${inputCls} w-auto`} />
+            <input aria-label={`Opens ${i + 1}`} type="time" value={h.open} onChange={(e) => set('hours', row(f.hours, i, { open: e.target.value }))} className={inputAutoCls} />
             to
-            <input aria-label={`Closes ${i + 1}`} type="time" value={h.close} onChange={(e) => set('hours', row(f.hours, i, { close: e.target.value }))} className={`${inputCls} w-auto`} />
+            <input aria-label={`Closes ${i + 1}`} type="time" value={h.close} onChange={(e) => set('hours', row(f.hours, i, { close: e.target.value }))} className={inputAutoCls} />
             <button type="button" aria-label={`Remove hours ${i + 1}`} className={btn.ghost} onClick={() => set('hours', f.hours.filter((_, j) => j !== i))}>×</button>
           </div>
         ))}
@@ -75,12 +75,12 @@ function Editor({ p, onSaved }: { p: Profile; onSaved: (p: Profile) => void }) {
         <legend className="mb-1 text-[13px] font-medium">Holiday hours</legend>
         {f.special_hours.map((h, i) => (
           <div key={i} className="flex flex-wrap items-center gap-2">
-            <input aria-label={`Holiday ${i + 1}`} type="date" value={h.date} onChange={(e) => set('special_hours', row(f.special_hours, i, { date: e.target.value }))} className={`${inputCls} w-auto`} />
+            <input aria-label={`Holiday ${i + 1}`} type="date" value={h.date} onChange={(e) => set('special_hours', row(f.special_hours, i, { date: e.target.value }))} className={inputAutoCls} />
             <label className="flex items-center gap-1 text-[13px]"><input type="checkbox" checked={h.closed} onChange={(e) => set('special_hours', row(f.special_hours, i, { closed: e.target.checked }))} /> Closed</label>
             {!h.closed && (
               <>
-                <input aria-label={`Holiday opens ${i + 1}`} type="time" value={h.open} onChange={(e) => set('special_hours', row(f.special_hours, i, { open: e.target.value }))} className={`${inputCls} w-auto`} />
-                <input aria-label={`Holiday closes ${i + 1}`} type="time" value={h.close} onChange={(e) => set('special_hours', row(f.special_hours, i, { close: e.target.value }))} className={`${inputCls} w-auto`} />
+                <input aria-label={`Holiday opens ${i + 1}`} type="time" value={h.open} onChange={(e) => set('special_hours', row(f.special_hours, i, { open: e.target.value }))} className={inputAutoCls} />
+                <input aria-label={`Holiday closes ${i + 1}`} type="time" value={h.close} onChange={(e) => set('special_hours', row(f.special_hours, i, { close: e.target.value }))} className={inputAutoCls} />
               </>
             )}
             <button type="button" aria-label={`Remove holiday ${i + 1}`} className={btn.ghost} onClick={() => set('special_hours', f.special_hours.filter((_, j) => j !== i))}>×</button>
@@ -151,7 +151,7 @@ function Photos() {
       <div className="flex flex-wrap gap-2">
         <input aria-label="Photo link" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://… public link to the photo"
           className={`${inputCls} min-w-0 flex-1`} />
-        <select aria-label="The photo shows" value={kind} onChange={(e) => setKind(e.target.value)} className={`${inputCls} w-auto`}>
+        <select aria-label="The photo shows" value={kind} onChange={(e) => setKind(e.target.value)} className={inputAutoCls}>
           {Object.entries(KINDS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
         </select>
         <button type="button" className={btn.dark} disabled={!url.trim()} onClick={add}>Add photo</button>

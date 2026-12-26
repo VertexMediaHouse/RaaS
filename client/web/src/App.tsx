@@ -1,6 +1,7 @@
 import { Bell, ChevronsUpDown, LogOut, Search, X } from 'lucide-react';
 import { type FormEvent, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { type MarketingSummary, type Me, type Tenant, allTenants, logout, restore, switchTenant, useApi } from './api';
+import { type MarketingSummary, type Me, type Tenant, allTenants, api, logout, restore, switchTenant, useApi, useList } from './api';
+import { when } from './format';
 import Auth from './pages/Auth';
 import { isMobileHash } from './pages/m/m';
 import { type Badge, ROUTES, isClinic, navFor } from './routes';
@@ -51,20 +52,66 @@ export default function App() {
   if (!tenant && me === undefined) return <Loading />;
   if (!tenant) return <Auth me={me ?? null} signup={location.hash === '#/signup'} onSignedIn={load} onOpen={setTenant} />;
   if (isMobileHash(location.hash)) return <Suspense fallback={<Loading />}><MobileApp /></Suspense>; // the clinic app on the phone
-  return <Shell tenant={tenant} page={route.page} q={route.q} />;
+  return <Shell tenant={tenant} me={me ?? null} page={route.page} q={route.q} />;
 }
 
-function Shell({ tenant, page: asked, q }: { tenant: Tenant; page: string; q: string }) {
+type Note = { id: string; kind: string; title: string; body: string; read_at: string | null; created_at: string };
+// Where a notification is handled (GET /api/notifications). Others are only marked read.
+const NOTE_PAGE: Record<string, string> = {
+  'crm.lead': 'pipeline', 'crm.deal_assigned': 'pipeline', 'marketing.urgent': 'inbox', 'marketing.handover': 'inbox',
+  'accounting.overdue': 'invoices', 'inventory.reorder': 'inventory', task_assigned: 'tasks', task_comment: 'tasks',
+  review_low: 'google', ad_disapproved: 'ads', ads_capped: 'ads', post_failed: 'social',
+};
+type Said = { id: string; role: string; content: string };
+
+function Shell({ tenant, me, page: asked, q }: { tenant: Tenant; me: Me | null; page: string; q: string }) {
   const clinic = isClinic(tenant.industry);
   const page = clinic && asked === 'dashboard' ? 'clinic' : asked; // a clinic's home is the doctor's day
   const NAV = navFor(tenant.industry);
   const tenants = allTenants();
-  const mod = NAV.find((g) => g.items.some((i) => i.to === page || i.also?.includes(page))) ?? NAV[0];
-  const ModIcon = mod.icon;
+  const pinned = NAV.filter((g) => g.items.length === 1); // one-screen modules: always a link, not hidden in the switcher
+  const groups = NAV.filter((g) => g.items.length > 1); // the switcher holds the rest; a clinic has none
+  const mod = groups.find((g) => g.items.some((i) => i.to === page || i.also?.includes(page))) ?? groups[0];
   const [askOpen, setAskOpen] = useState(false);
   const [askPrompt, setAskPrompt] = useState('');
-  const [askAnswer, setAskAnswer] = useState<string | null>(null);
+  const [thread, setThread] = useState<string>();
+  const [said, setSaid] = useState<Said[]>([]);
+  const [asking, setAsking] = useState(false);
+  const [askError, setAskError] = useState<string>();
+  const askRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => { if (askOpen) askRef.current?.showModal?.(); }, [askOpen]);
   const searchRef = useRef<HTMLInputElement>(null);
+  const notes = useList<Note>('/notifications?limit=20', 60_000);
+  const unread = notes.data?.filter((n) => !n.read_at).length ?? 0;
+  const openNote = (n: Note) => {
+    if (!n.read_at) api(`/notifications/${n.id}/read`, { method: 'POST' }).then(notes.reload, () => {});
+    const to = n.kind === 'booking.booked' ? (clinic ? 'clinic/bookings' : 'meetings') : NOTE_PAGE[n.kind];
+    if (to) location.hash = `#/${to}`;
+    document.getElementById('notes')?.hidePopover?.();
+  };
+
+  const ask = async (e: FormEvent) => {
+    e.preventDefault();
+    const body = askPrompt.trim();
+    if (!body || asking) return;
+    setAsking(true);
+    setAskError(undefined);
+    setSaid((s) => [...s, { id: `mine-${s.length}`, role: 'user', content: body }]);
+    setAskPrompt('');
+    try {
+      const id = thread ?? (await api<{ id: string }>('/assistant/threads', { method: 'POST', body: {} })).id;
+      setThread(id);
+      const out = await api<{ messages: Said[] }>(`/assistant/threads/${id}/messages`, { method: 'POST', body: { body } });
+      setSaid(out.messages);
+    } catch (err) {
+      const m = (err as Error).message;
+      setAskError(m.includes('(503)') ? 'Ask RaaS is not set up on this server yet (no Claude API key).' : m.includes('(502)') ? 'Ask RaaS could not answer. Try again.' : m);
+      setSaid((s) => s.slice(0, -1));
+      setAskPrompt(body);
+    } finally {
+      setAsking(false);
+    }
+  };
   // ponytail: the whole summary every minute for three counts. A small counts endpoint if this gets slow.
   // People without marketing.summary.view get a 403 and simply see no counts.
   const sum = useApi<MarketingSummary>('/marketing/summary', 60_000).data;
@@ -109,22 +156,38 @@ function Shell({ tenant, page: asked, q }: { tenant: Tenant; page: string; q: st
           </div>
         </div>
 
-        <div className="relative mx-3 mb-4 flex items-center gap-2.5 rounded-[10px] bg-white/[0.06] px-3 py-2.5">
-          <ModIcon className="size-4 shrink-0 text-coral" aria-hidden />
+        {pinned.length > 0 && (
+          <div className="flex gap-1 overflow-x-auto px-3 pb-3 md:block md:space-y-0.5">
+            {pinned.map((g) => {
+              const i = g.items[0];
+              const on = i.to === page || Boolean(i.also?.includes(page));
+              const Icon = g.icon;
+              return (
+                <a key={i.to} href={`#/${i.to}`} aria-current={on ? 'page' : undefined} className={navLinkClass(on)}>
+                  <span className="flex items-center gap-2.5"><Icon className="size-4 shrink-0" aria-hidden />{g.label}</span>
+                  {count(i.badge) && <span className="num rounded-full bg-coral px-1.5 text-[11px] font-semibold text-white">{count(i.badge)}</span>}
+                </a>
+              );
+            })}
+          </div>
+        )}
+
+        {mod && <div className="relative mx-3 mb-4 flex items-center gap-2.5 rounded-[10px] bg-white/[0.06] px-3 py-2.5">
+          <mod.icon className="size-4 shrink-0 text-coral" aria-hidden />
           <p className="min-w-0 flex-1 truncate text-[13px] font-semibold text-white">{mod.label}</p>
           <ChevronsUpDown className="size-3.5 shrink-0 text-white/40" aria-hidden />
           <select
             aria-label="Module"
             value={mod.label}
-            onChange={(e) => { location.hash = `#/${NAV.find((g) => g.label === e.target.value)!.items[0].to}`; }}
+            onChange={(e) => { location.hash = `#/${groups.find((g) => g.label === e.target.value)!.items[0].to}`; }}
             className="absolute inset-0 cursor-pointer text-black opacity-0"
           >
-            {NAV.map((g) => <option key={g.label} value={g.label}>{g.label}{count(g.badge) ? ` (${count(g.badge)})` : ''}</option>)}
+            {groups.map((g) => <option key={g.label} value={g.label}>{g.label}{count(g.badge) ? ` (${count(g.badge)})` : ''}</option>)}
           </select>
-        </div>
+        </div>}
 
         <div className="flex flex-1 gap-1 overflow-x-auto px-3 pb-3 md:block md:space-y-0.5 md:overflow-y-auto">
-          {mod.items.length > 1 && mod.items.map((i) => {
+          {mod?.items.map((i) => {
             const on = i.to === page || Boolean(i.also?.includes(page));
             return (
               <a key={i.to} href={`#/${i.to}`} aria-current={on ? 'page' : undefined} className={navLinkClass(on)}>
@@ -135,17 +198,6 @@ function Shell({ tenant, page: asked, q }: { tenant: Tenant; page: string; q: st
           })}
         </div>
 
-        {/* AI replies quota card */}
-        <div className="m-3 hidden rounded-[12px] bg-white/[0.06] p-3.5 md:block">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="font-semibold text-white">AI replies</span>
-            <span className="text-white/50">Renews 1 Jan</span>
-          </div>
-          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
-            <div className="h-full w-[71%] rounded-full bg-coral" />
-          </div>
-          <p className="num mt-2 text-[11px] text-white/60">2,140 of 3,000 used this month</p>
-        </div>
       </nav>
 
       {/* Main Content Area */}
@@ -183,12 +235,40 @@ function Shell({ tenant, page: asked, q }: { tenant: Tenant; page: string; q: st
             </button>
             <button
               type="button"
-              aria-label="Notifications"
+              popoverTarget="notes"
+              aria-label={unread ? `Notifications, ${unread} unread` : 'Notifications'}
               className="relative grid size-8 place-items-center rounded-full border border-line bg-surface text-ink-soft hover:bg-paper"
             >
               <Bell className="size-4" aria-hidden />
-              <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-coral" />
+              {unread > 0 && <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-coral" />}
             </button>
+            <div id="notes" popover="auto" style={{ inset: 'auto', top: 56, right: 24, margin: 0 }}
+              className="w-[min(360px,calc(100vw-32px))] rounded-[14px] border border-line bg-surface p-0 text-ink shadow-2xl">
+              <div className="flex items-center justify-between border-b border-line px-4 py-3">
+                <p className="text-sm font-semibold">Notifications</p>
+                {unread > 0 && (
+                  <button type="button" onClick={() => api('/notifications/read-all', { method: 'POST' }).then(notes.reload, () => {})} className="text-xs font-medium text-coral hover:underline">
+                    Mark all read
+                  </button>
+                )}
+              </div>
+              <ul className="max-h-[60vh] divide-y divide-line overflow-y-auto">
+                {notes.data?.map((n) => (
+                  <li key={n.id}>
+                    <button type="button" onClick={() => openNote(n)} className="flex w-full gap-2.5 px-4 py-3 text-left hover:bg-paper">
+                      <span className={`mt-1.5 size-1.5 shrink-0 rounded-full ${n.read_at ? 'bg-transparent' : 'bg-coral'}`} aria-hidden />
+                      <span className="min-w-0 flex-1">
+                        <span className={`block text-[13px] ${n.read_at ? 'text-ink-soft' : 'font-medium text-ink'}`}>{n.title}</span>
+                        {n.body && <span className="block truncate text-xs text-ink-soft">{n.body}</span>}
+                      </span>
+                      <span className="num shrink-0 text-[11px] text-ink-faint">{when(n.created_at)}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {notes.data && !notes.data.length && <p className="px-4 py-6 text-center text-[13px] text-ink-soft">No notifications yet. New leads, chats handed to you and overdue invoices show here.</p>}
+              {notes.error && <p className="px-4 py-6 text-center text-[13px] text-ink-soft">Notifications could not load.</p>}
+            </div>
             <div className="relative hidden items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink md:flex">
               <span className="max-w-44 truncate">{tenant.name}</span>
               {tenants.length > 1 && (
@@ -206,9 +286,9 @@ function Shell({ tenant, page: asked, q }: { tenant: Tenant; page: string; q: st
               )}
             </div>
             <div className="hidden items-center gap-2.5 pl-1 sm:flex">
-              <Avatar name={tenant.display_name || tenant.name} size={30} />
+              <Avatar name={tenant.display_name || me?.name || tenant.name} size={30} />
               <div className="leading-tight">
-                <p className="max-w-40 truncate text-xs font-semibold text-ink">{tenant.display_name || tenant.name}</p>
+                <p className="max-w-40 truncate text-xs font-semibold text-ink">{tenant.display_name || me?.name || 'You'}</p>
                 <p className="text-[11px] text-ink-soft capitalize">{tenant.role}</p>
               </div>
             </div>
@@ -225,53 +305,58 @@ function Shell({ tenant, page: asked, q }: { tenant: Tenant; page: string; q: st
         </main>
       </div>
 
-      {/* Ask RaaS Drawer */}
+      {/* Ask RaaS: a native dialog, so Esc, focus and the backdrop come from the browser */}
       {askOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-ink/30 backdrop-blur-[1px]" role="dialog" aria-label="Ask RaaS">
-          <div className="flex h-full w-full max-w-md flex-col bg-surface shadow-2xl">
+        <dialog
+          ref={askRef}
+          aria-label="Ask RaaS"
+          onClose={() => setAskOpen(false)}
+          onClick={(e) => e.target === askRef.current && setAskOpen(false)}
+          className="m-0 ml-auto h-full max-h-none w-full max-w-md bg-surface p-0 text-ink shadow-2xl backdrop:bg-ink/30"
+        >
+          <div className="flex h-full flex-col">
             <div className="flex items-center justify-between border-b border-line px-5 py-4">
               <div className="flex items-center gap-2">
                 <span className="grid size-7 place-items-center rounded-full bg-ink text-white"><RaasMark size={13} /></span>
                 <div>
                   <p className="text-sm font-semibold text-ink">Ask RaaS</p>
-                  <p className="text-[11px] text-ink-soft">AI assistant across your business</p>
+                  <p className="text-[11px] text-ink-soft">Answers from your business's own data</p>
                 </div>
               </div>
               <button type="button" onClick={() => setAskOpen(false)} className="rounded-lg p-1.5 text-ink-soft hover:bg-paper" aria-label="Close">
                 <X className="size-4" />
               </button>
             </div>
-            <div className="flex-1 space-y-3 overflow-y-auto p-5 text-[13px]">
-              <div className="rounded-[12px] bg-paper p-3.5 text-ink-soft">
-                Ask about today’s leads, overdue invoices, Google reviews, or WhatsApp campaigns.
-              </div>
-              {askAnswer && (
-                <div className="rounded-[12px] border border-line bg-surface p-3.5 text-ink">
-                  {askAnswer}
+            <div className="flex-1 space-y-3 overflow-y-auto p-5 text-[13px]" aria-live="polite">
+              {!said.length && (
+                <div className="rounded-[12px] bg-paper p-3.5 text-ink-soft">
+                  Ask about today’s leads, overdue invoices, bookings, stock or WhatsApp chats. It reads what you can see and changes nothing.
                 </div>
               )}
+              {said.map((m) => (
+                <div key={m.id} className={m.role === 'user' ? 'ml-8 rounded-[12px] bg-ink p-3.5 whitespace-pre-wrap text-white' : 'mr-4 rounded-[12px] border border-line bg-surface p-3.5 whitespace-pre-wrap text-ink'}>
+                  {m.content}
+                </div>
+              ))}
+              {asking && <p className="animate-pulse text-ink-soft">Reading your data…</p>}
+              {askError && <p role="alert" className="rounded-[10px] border border-danger/25 bg-danger-soft p-3 text-xs text-danger">{askError}</p>}
             </div>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!askPrompt.trim()) return;
-                setAskAnswer(`You have 286 new leads this month (46s median reply), 1 Google review waiting for approval, and ₹9.6 L in open payments (3 overdue).`);
-                setAskPrompt('');
-              }}
-              className="flex gap-2 border-t border-line p-4"
-            >
+            <form onSubmit={ask} className="flex gap-2 border-t border-line p-4">
               <input
                 value={askPrompt}
                 onChange={(e) => setAskPrompt(e.target.value)}
+                aria-label="Question"
+                maxLength={4000}
+                autoFocus
                 placeholder={`Ask anything about ${tenant.name}...`}
                 className="flex-1 rounded-[10px] border border-line bg-paper px-3 py-2 text-[13px]"
               />
-              <button type="submit" className="rounded-[10px] bg-coral px-4 py-2 text-xs font-medium text-white hover:bg-coral/90">
+              <button type="submit" disabled={asking || !askPrompt.trim()} className="rounded-[10px] bg-coral px-4 py-2 text-xs font-medium text-white hover:bg-coral/90 disabled:opacity-50">
                 Ask
               </button>
             </form>
           </div>
-        </div>
+        </dialog>
       )}
     </div>
   );

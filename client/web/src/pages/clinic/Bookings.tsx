@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { api, useApi, useList } from '../../api';
 import { time } from '../../format';
-import { Empty, ErrorNote, Loading, PageHeader, btn, inputCls } from '../../ui';
+import { Empty, ErrorNote, Loading, PageHeader, btn, inputAutoCls } from '../../ui';
 import { type Doctor, type Visit, addDays, localDay } from './clinic';
 import { BookDialog, Problem, VisitPill, useDoctors } from './parts';
 
@@ -39,7 +39,7 @@ export default function Bookings() {
 
       <div className="flex items-center gap-2 px-6 py-3 lg:px-8">
         <button type="button" aria-label="Day before" className={btn.ghost} onClick={() => setDay(addDays(day, -1))}><ChevronLeft className="size-4" /></button>
-        <input type="date" aria-label="Day" value={day} onChange={(e) => e.target.value && setDay(e.target.value)} className={`${inputCls} w-auto`} />
+        <input type="date" aria-label="Day" value={day} onChange={(e) => e.target.value && setDay(e.target.value)} className={inputAutoCls} />
         <button type="button" aria-label="Next day" className={btn.ghost} onClick={() => setDay(addDays(day, 1))}><ChevronRight className="size-4" /></button>
         {day !== localDay() && <button type="button" className={btn.ghost} onClick={() => setDay(localDay())}>Today</button>}
       </div>

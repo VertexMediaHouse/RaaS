@@ -17,8 +17,8 @@ from .models import Message, Profile, Requirement, Response
 r = router()
 
 
-def profile_name(tenant_path="tenant_id"):
-    return Subquery(Profile.objects.filter(tenant_id=OuterRef(tenant_path)).values("display_name")[:1])
+def profile_name(tenant_path="tenant_id", field="display_name"):
+    return Subquery(Profile.objects.filter(tenant_id=OuterRef(tenant_path)).values(field)[:1])
 
 
 class SharedViewSet(TenantViewSet):
@@ -94,6 +94,7 @@ def my_profile(request):
 
 class RequirementSerializer(serializer_for(Requirement, exclude=("posted_by",))):
     buyer = serializers.CharField(read_only=True, default="")
+    buyer_verified = serializers.BooleanField(read_only=True, default=False)
     mine = MineField()
 
     def validate(self, attrs):
@@ -107,7 +108,7 @@ class RequirementViewSet(SharedViewSet):
     """Open requirements of every business, and all of ours. A daily job closes those past closes_on."""
 
     perm = "marketplace.requirement"
-    queryset = Requirement.objects.annotate(buyer=profile_name())
+    queryset = Requirement.objects.annotate(buyer=profile_name(), buyer_verified=profile_name(field="gstin_verified"))
     serializer_class = RequirementSerializer
     filters = ("status", "category", "city")
     search = ("title", "description", "category")

@@ -60,10 +60,16 @@ def appointment_slots(service, day, resource=None, step_min=15, now=None):
     return sorted(out, key=lambda x: x[0])
 
 
-def free_resource(service, starts_at, resource=None):
+def free_resource(service, starts_at, resource=None, staff=False):
+    """A resource free at `starts_at`. Staff may book a resource with no timings at all (salespeople) at any free time."""
     day = timezone.localtime(starts_at).date()
     for res in [resource] if resource else resources_for(service):
-        if str(res.id) in map(str, service.resource_ids) and _fits(starts_at, service, *_day(res, day), timezone.now()):
+        if str(res.id) not in map(str, service.resource_ids):
+            continue
+        windows, busy = _day(res, day)
+        if staff and not res.availability.exists():
+            windows = [(starts_at, starts_at + datetime.timedelta(minutes=service.duration_min))]
+        if _fits(starts_at, service, windows, busy, timezone.now()):
             return res
     return None
 
@@ -92,7 +98,7 @@ def book(tenant_id, *, contact, service=None, starts_at=None, resource=None, ses
             raise ValidationError("Give a session, or a service and a start time")
         if service.capacity > 1:
             raise ValidationError({"session": "This service runs as scheduled sessions: book one of them"})
-        res = free_resource(service, starts_at, resource)
+        res = free_resource(service, starts_at, resource, staff=source == "staff")
         if not res:
             raise ValidationError({"starts_at": "Not free at that time"})
         with transaction.atomic():  # the database constraint is the final word if two people take the same slot

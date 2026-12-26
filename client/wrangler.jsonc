@@ -1,7 +1,21 @@
-// Cloudflare Workers static-assets deploy of the web app (Workers Builds, root directory /client).
-// Docs: https://developers.cloudflare.com/workers/static-assets/
+// Cloudflare Workers deploy of the web app (Workers Builds, root directory /client), plus worker.js, which forwards /api
+// and /auth to the Django API on Render and runs its jobs on a cron. Docs: https://developers.cloudflare.com/workers/static-assets/
 {
   "name": "raas",
   "compatibility_date": "2026-12-01",
-  "assets": { "directory": "./web/dist" }
+  "main": "./worker.js",
+  "assets": {
+    "directory": "./web/dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/auth/*"]
+  },
+  "vars": {
+    // The Render service's address (render.yaml, service raas-api). Render adds a suffix if the name is taken.
+    "API_ORIGIN": "https://raas-api.onrender.com"
+  },
+  "triggers": {
+    // Every 14 minutes: Render's free service sleeps after 15 idle minutes, and each tick wakes the Neon database for
+    // about 5 minutes, so this stays inside Neon's free 100 CU-hours. Bulk WhatsApp messages wait up to one tick.
+    "crons": ["*/14 * * * *"]
+  }
 }

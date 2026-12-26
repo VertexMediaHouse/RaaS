@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { api, useApi, useList } from '../../api';
 import { AreaChart } from '../../chart';
 import { inr } from '../../format';
-import { ErrorNote, SegmentedTabs, btn, inputCls } from '../../ui';
+import { ErrorNote, SegmentedTabs, btn, inputAutoCls, inputCls } from '../../ui';
 
 type Keyword = { resource: string; text: string; match: string; status: string };
 type Bidding = { strategy: string; target_cpa_paise: number; max_cpc_paise: number };
@@ -90,11 +90,11 @@ function ScheduleForm({ now, save }: { now: Controls['schedule']; save: (body: o
         ))}
       </div>
       <div className="flex items-center gap-2 text-[13px]">
-        <select aria-label="From" value={from} onChange={(e) => setFrom(Number(e.target.value))} className={`${inputCls} w-auto`}>
+        <select aria-label="From" value={from} onChange={(e) => setFrom(Number(e.target.value))} className={inputAutoCls}>
           {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{hour(h)}</option>)}
         </select>
         to
-        <select aria-label="To" value={to} onChange={(e) => setTo(Number(e.target.value))} className={`${inputCls} w-auto`}>
+        <select aria-label="To" value={to} onChange={(e) => setTo(Number(e.target.value))} className={inputAutoCls}>
           {Array.from({ length: 24 }, (_, h) => h + 1).map((h) => <option key={h} value={h}>{hour(h)}</option>)}
         </select>
         <button type="button" className={btn.ghost} disabled={from >= to} onClick={() => save({ schedule: { days: DAYS.filter((d) => days.includes(d)), from, to } })}>Save days and hours</button>
@@ -151,7 +151,7 @@ export default function AdControls({ id }: { id: string }) {
         </ul>
         <div className="mt-2 flex gap-2">
           <input aria-label="New search word" value={kw.text} onChange={(e) => setKw({ ...kw, text: e.target.value })} placeholder="dental implant surat" className={inputCls} />
-          <select aria-label="Match" value={kw.match} onChange={(e) => setKw({ ...kw, match: e.target.value })} className={`${inputCls} w-auto`}>
+          <select aria-label="Match" value={kw.match} onChange={(e) => setKw({ ...kw, match: e.target.value })} className={inputAutoCls}>
             {Object.entries(MATCH).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
           <button type="button" className={btn.ghost} disabled={!kw.text.trim()} onClick={() => save({ add_keyword: kw.text, match: kw.match }).then(() => setKw({ ...kw, text: '' }))}>Add</button>

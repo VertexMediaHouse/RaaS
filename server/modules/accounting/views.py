@@ -3,6 +3,7 @@
 import datetime
 
 from django.db.models import F, Sum
+from django.db.models.functions import TruncMonth
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import serializers
@@ -11,7 +12,8 @@ from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, Valida
 from rest_framework.response import Response
 
 from core.access import can
-from core.api import TenantSerializer, TenantViewSet, crud, router, serializer_for
+from core.api import TenantSerializer, TenantViewSet, between, crud, router, serializer_for
+from core.dashboard import Period
 from core.models import Item
 from core.numbering import next_number
 
@@ -384,3 +386,42 @@ def report(request, name):
         resp["Content-Disposition"] = f'attachment; filename="journal-{start}-{end}.csv"'
         return resp
     return Response({"detail": "Unknown report"}, status=404)
+
+
+@api_view(["GET"])
+def summary(request):
+    """Accounts > Overview, ?from=&to= (default this month so far): money in and out in the period and the one before, what
+    is owed both ways today, cash and bank balance, six months of money in and out, posted entries waiting for review."""
+    if not can(request.user, "accounting.report.view"):
+        raise PermissionDenied("Needs permission accounting.report.view")
+    period, today = Period.parse(request.query_params), timezone.localdate()
+
+    def moved(params):
+        return {d: between(Payment.objects.filter(direction=d), params, "paid_on", moment=False).aggregate(s=Sum("amount_paise"))["s"] or 0
+                for d in ("in", "out")}
+
+    def owed(side):
+        o = reports.outstanding(side, today)
+        docs = [d for r in o["rows"] for d in r["documents"]]
+        return {"due_paise": o["due_paise"], "documents": len(docs), "overdue": sum(1 for d in docs if d["days_overdue"] > 0),
+                "overdue_paise": sum(d["due_paise"] for d in docs if d["days_overdue"] > 0)}
+
+    cash = JournalLine.objects.filter(entry__status="posted", account__subtype__in=["bank", "cash"]).aggregate(
+        d=Sum("debit_paise", default=0), c=Sum("credit_paise", default=0))
+    since = (today.replace(day=1) - datetime.timedelta(days=150)).replace(day=1)  # this month and the five before
+    months = {}
+    for r in (Payment.objects.filter(paid_on__gte=since).annotate(m=TruncMonth("paid_on")).values("m", "direction")
+              .annotate(s=Sum("amount_paise"))):
+        months.setdefault(r["m"].strftime("%Y-%m"), {"in_paise": 0, "out_paise": 0})[f"{r['direction']}_paise"] = r["s"]
+    keys, m = [], since
+    while m <= today:
+        keys.append(m.strftime("%Y-%m"))
+        m = (m + datetime.timedelta(days=32)).replace(day=1)
+    return Response({
+        "from": period.start, "to": period.end, "previous": {"from": period.prev_start, "to": period.prev_end},
+        "moved": moved(period.params), "moved_before": moved(period.prev_params),
+        "receivable": owed("receivable"), "payable": owed("payable"),
+        "cash_paise": cash["d"] - cash["c"],
+        "by_month": [{"month": k, **months.get(k, {"in_paise": 0, "out_paise": 0})} for k in keys],
+        "to_review": JournalEntry.objects.filter(status="posted", reviewed_at__isnull=True).count(),
+    })

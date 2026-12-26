@@ -24,6 +24,23 @@ if not SECRET_KEY:
     raise RuntimeError("DJANGO_SECRET_KEY is required when DEBUG is off")
 ALLOWED_HOSTS = env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
 
+# Render (render.yaml) sets RENDER_EXTERNAL_HOSTNAME and ends HTTPS in its proxy, which sends X-Forwarded-Proto.
+if env("RENDER_EXTERNAL_HOSTNAME"):
+    ALLOWED_HOSTS.append(env("RENDER_EXTERNAL_HOSTNAME"))
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# Shared with the Cloudflare Worker in front of the API (client/worker.js): it proves a request came through the Worker,
+# so the visitor IP it sends is trusted (core.proxy), and it guards /api/jobs/tick, which the Worker's cron calls.
+PROXY_SECRET = env("PROXY_SECRET", "")
+
+# Errors and job failures go to stdout, where Render shows them. Django's default sends them nowhere when DEBUG is off.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "root": {"handlers": ["console"], "level": "INFO"},
+}
+
 # Dev-only login shortcut (/api/dev/token). Never on without DEBUG.
 DEV_AUTH = DEBUG and env("DEV_AUTH") == "1"
 
@@ -52,6 +69,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "core.proxy.TrustedProxy",
     "core.cors.FrontendCors",
     "django.middleware.security.SecurityMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -129,3 +147,12 @@ JWT_SECRET = env("JWT_SECRET") or ("dev-session-secret-change-me-32-bytes!!" if 
 # with no credentials at all the assistant answers 503. claude-opus-5-6 needs 30-day data retention on the account.
 ANTHROPIC_API_KEY = env("ANTHROPIC_API_KEY", "")
 ASSISTANT_MODEL = env("ASSISTANT_MODEL", "claude-opus-5-6")
+
+# WhatsApp Cloud API (modules/marketing/whatsapp.py; docs/DECISIONS.md "WhatsApp Cloud API"). From the Meta app:
+# App ID and App secret (App settings > Basic), the Embedded Signup configuration id (Facebook Login for Business >
+# Configurations), and a verify token we make up and also type into the app's webhook settings.
+WHATSAPP_APP_ID = env("WHATSAPP_APP_ID", "")
+WHATSAPP_APP_SECRET = env("WHATSAPP_APP_SECRET", "")
+WHATSAPP_CONFIG_ID = env("WHATSAPP_CONFIG_ID", "")
+WHATSAPP_VERIFY_TOKEN = env("WHATSAPP_VERIFY_TOKEN", "")
+WHATSAPP_GRAPH_VERSION = env("WHATSAPP_GRAPH_VERSION", "v27.0")

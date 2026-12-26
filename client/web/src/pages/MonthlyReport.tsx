@@ -1,6 +1,7 @@
 import { Camera, Download, MessageSquare, PhoneCall, Send, Star } from 'lucide-react';
 import { useState } from 'react';
-import { PageHeader, RaasMark } from '../ui';
+import { currentTenant } from '../api';
+import { DemoStrip, PageHeader, RaasMark } from '../ui';
 
 const MONTHS = ['November 2026', 'October 2026', 'September 2026'] as const;
 
@@ -61,7 +62,7 @@ export default function MonthlyReport() {
           className="inline-flex items-center gap-2 rounded-[10px] border border-line bg-surface px-3.5 py-2 text-xs font-medium text-ink hover:bg-paper"
         >
           <Send className="size-3.5" aria-hidden />
-          {shared ? 'Sent to WhatsApp' : 'Share on WhatsApp'}
+          {shared ? 'Not sent: sample report' : 'Share on WhatsApp'}
         </button>
         <button
           type="button"
@@ -72,13 +73,14 @@ export default function MonthlyReport() {
           Download PDF
         </button>
       </PageHeader>
+      <DemoStrip>Sample report from the design. Your own monthly report needs the report job, which is not built yet.</DemoStrip>
 
       <div className="px-6 lg:px-8">
         <article className="panel p-6 md:p-8">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex items-center gap-2 text-xs font-medium text-ink-soft">
               <RaasMark size={14} />
-              <span>RaaS results report · Nova Enterprises</span>
+              <span>RaaS results report · {currentTenant()?.name ?? 'Your business'}</span>
             </div>
             <span className="rounded-full bg-paper px-3 py-1 text-xs font-medium text-ink-soft">Sent 1 Dec</span>
           </div>

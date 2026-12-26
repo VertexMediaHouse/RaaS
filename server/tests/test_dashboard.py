@@ -96,3 +96,47 @@ def test_dashboard_permissions_scope_and_tenants(two_tenants):
     assert c.get("/api/dashboard?from=2026-12-10&to=2026-12-01").status_code == 400
     assert c.get("/api/dashboard?from=2020-01-01&to=2026-12-01").status_code == 400
     assert c.get("/api/dashboard?from=junk").status_code == 400
+
+
+def test_period_compares_month_so_far_with_the_same_days_before():
+    from core.dashboard import Period
+
+    d = datetime.date
+    span = lambda p: (p.prev_start, p.prev_end)  # noqa: E731
+    assert span(Period(d(2026, 12, 1), d(2026, 12, 16))) == (d(2026, 11, 1), d(2026, 11, 16))
+    assert span(Period(d(2026, 3, 1), d(2026, 3, 31))) == (d(2026, 2, 1), d(2026, 2, 28))  # cut at February's end
+    assert span(Period(d(2026, 1, 1), d(2026, 1, 9))) == (d(2025, 12, 1), d(2025, 12, 9))
+    assert span(Period(d(2026, 12, 10), d(2026, 12, 16))) == (d(2026, 12, 3), d(2026, 12, 9))  # 7 days before
+    assert span(Period(d(2026, 12, 1), d(2026, 12, 1))) == (d(2026, 11, 30), d(2026, 11, 30))  # one day: the day before
+    assert span(Period(d(2026, 11, 1), d(2026, 12, 5))) == (d(2026, 9, 27), d(2026, 10, 31))  # across months
+
+
+@pytest.mark.django_db
+def test_dashboard_marketing_first_reply_and_agents(two_tenants):
+    from modules.marketing.models import Agent, ChannelAccount, Conversation, Message
+    from modules.marketing.services import ingest_inbound
+
+    a, ua, b, ub = two_tenants
+    now = timezone.now()
+    with tenant_context(a.id):
+        wa = ChannelAccount.objects.create(tenant=a, channel="whatsapp", external_id="pn-a", display_name="A")
+        Agent.objects.create(tenant=a, kind="chat", name="Replies", enabled=True)
+        for i, (phone, reply_after) in enumerate([("9812345671", 60), ("9812345672", 180), ("9812345673", None)]):
+            ingest_inbound(wa, from_phone=phone, text="hi", external_id=f"m{i}", profile_name=f"P{i}")
+            conv = Conversation.objects.get(contact__phone=f"+91{phone}")
+            Message.objects.filter(conversation=conv).update(created_at=now - datetime.timedelta(hours=1))
+            if reply_after:
+                m = Message.objects.create(tenant=a, conversation=conv, direction="out", body="ok", status="sent", by_ai=i == 0)
+                Message.objects.filter(id=m.id).update(created_at=now - datetime.timedelta(hours=1, seconds=-reply_after))
+        Conversation.objects.update(ai_enabled=True)
+        Conversation.objects.filter(contact__phone="+919812345673").update(handover_reason="urgent")
+
+    d = client_for(ua, a).get("/api/dashboard").json()
+    assert d["marketing"]["first_reply"] == {"median_s": 120, "previous_median_s": None, "chats": 2}
+    assert (d["marketing"]["needs_you"], d["marketing"]["ai_replies"]) == (1, 1)
+    assert [x["name"] for x in d["marketing"]["agents"]] == ["Replies"]
+    assert "marketing.needs_you" in kinds(d)
+
+    d = client_for(ub, b).get("/api/dashboard").json()  # the other business sees none of it
+    assert d["marketing"] == {"first_reply": {"median_s": None, "previous_median_s": None, "chats": 0},
+                              "needs_you": 0, "ai_replies": 0, "agents": []}

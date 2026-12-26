@@ -47,6 +47,7 @@ def test_event_listing_registration_and_leads(two_tenants, tmp_path):
     assert c.post(f"{E}/registrations/{reg['id']}/leads", {"name": "Meena", "phone": "9876511111"}, format="json").json()["created"]
     with tenant_context(a.id):
         assert Deal.objects.get(contact__name="Meena").source == f"events:{expo['id']}"
+    assert c.get(f"{E}/registrations/{reg['id']}").json()["leads_captured"] == 1
     assert results(client_for(ub, b).get(f"{E}/registrations")) == []
 
 
@@ -64,7 +65,7 @@ def test_marketplace_between_two_businesses(two_tenants):
     req = buyer.post(f"{M}/requirements", need, format="json").json()
 
     [seen] = results(seller.get(f"{M}/requirements"))
-    assert seen["buyer"] == "A Traders" and seen["mine"] is False and "posted_by" not in seen
+    assert seen["buyer"] == "A Traders" and seen["buyer_verified"] is False and seen["mine"] is False and "posted_by" not in seen
     assert results(seller.get(f"{M}/requirements?mine=1")) == []
     assert seller.patch(f"{M}/requirements/{req['id']}", {"title": "hijack"}, format="json").status_code == 403
     assert buyer.post(f"{M}/responses", {"requirement": req["id"], "message": "me"}, format="json").status_code == 400

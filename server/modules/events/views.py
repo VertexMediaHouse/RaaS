@@ -10,6 +10,7 @@ from rest_framework.response import Response
 from core.api import TenantViewSet, between, router, serializer_for
 from core.contacts import find_or_create_contact, normalize_phone
 from core.events import record
+from core.models import TimelineEvent
 
 from .models import Listing, Registration
 
@@ -45,6 +46,11 @@ r.register("listings", ListingViewSet, basename="listing")
 class RegistrationSerializer(serializer_for(Registration, read_only=("registered_at",))):
     title = serializers.CharField(source="listing.title", read_only=True)
     starts_at = serializers.DateTimeField(source="listing.starts_at", read_only=True)
+    leads_captured = serializers.SerializerMethodField()
+
+    def get_leads_captured(self, reg):
+        # ponytail: one count per row; a business is on a handful of events. Annotate when lists grow.
+        return TimelineEvent.objects.filter(module="events", type="lead_captured", payload__registration_id=str(reg.id)).count()
 
     def validate(self, attrs):
         if self.instance and attrs.get("listing", self.instance.listing) != self.instance.listing:

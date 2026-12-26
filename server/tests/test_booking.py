@@ -93,3 +93,19 @@ def test_class_seats_attendance_and_subscription_sessions(clinic):
 
     assert c.delete(f"{B}/sessions/{session['id']}").status_code == 400  # has bookings
     assert c.post(f"{B}/sessions/{session['id']}/cancel").json()["status"] == "cancelled"
+
+
+@pytest.mark.django_db
+def test_staff_book_a_salesperson_with_no_timings_at_any_free_time(clinic):
+    a, c, p1, p2, item, _, _, day = clinic
+    rep = c.post(f"{B}/resources", {"name": "Rep"}, format="json").json()  # no availability rows
+    call = c.post(f"{B}/services", {"item": item["id"], "duration_min": 30, "resource_ids": [rep["id"]], "online_bookable": False},
+                  format="json").json()
+    book = lambda p, hh, mm=0, **kw: c.post(f"{B}/bookings", {"contact": str(p.id), "service": call["id"], "resource": rep["id"],
+                                                              "starts_at": at(day, hh, mm), **kw}, format="json")
+    first = book(p1, 19, 30, notes="Price list")
+    assert first.status_code == 201, first.content
+    assert first.json()["ends_at"].startswith(f"{day}T20:00") and first.json()["notes"] == "Price list"
+    assert book(p2, 19, 45).status_code == 400  # still no double booking
+    assert book(p2, 21, source="ai").status_code == 400  # only staff skip the timings
+    assert book(p2, 21).status_code == 201

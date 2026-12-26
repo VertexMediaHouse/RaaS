@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BACKEND, DEMO, getToken, setDevToken, signOut, testMode } from './auth';
 
 export type Tenant = { id: string; name: string; role: string; city: string; display_name: string; industry?: string };
@@ -7,15 +7,38 @@ export type Conversation = {
   id: string; contact: string; contact_name: string; contact_phone: string; channel: string; channel_account?: string;
   status: string; last_message_at: string | null; last_preview: string; unread_count: number;
   contact_source?: string; ai_enabled?: boolean; urgent_at?: string | null; handover_reason?: '' | 'urgent' | 'staff';
-  assignee_user_id?: string | null;
+  assignee_user_id?: string | null; last_inbound_at?: string | null;
 };
 /** The chat needs a person: the AI handed it over, or someone paused the AI. */
 export const needsHuman = (c: Conversation) => c.status !== 'closed' && (!!c.handover_reason || c.ai_enabled === false);
-export type Message = { id: string; direction: 'in' | 'out'; body: string; status: string; created_at: string };
+export type Message = { id: string; direction: 'in' | 'out'; body: string; status: string; error?: string; template?: string | null; created_at: string };
+/** WhatsApp allows free-form replies only within 24 hours of the customer's last message; after that an approved template. */
+export const windowOpen = (c: Conversation) => !!c.last_inbound_at && Date.now() - new Date(c.last_inbound_at).getTime() < 24 * 3600_000;
 export type Stage = 'new' | 'contacted' | 'qualified' | 'won' | 'lost';
 export type Deal = {
   id: string; contact: string; contact_name: string; contact_phone: string; title: string; stage: Stage;
   source: string; value_paise: number; qualified_at: string | null; updated_at: string;
+  created_at?: string; owner_user_id?: string | null; score?: '' | 'hot' | 'warm' | 'cold'; expected_close_on?: string | null;
+  lost_reason?: string; closed_at?: string | null;
+};
+export type Item = {
+  id: string; kind: 'goods' | 'service'; name: string; sku: string; hsn_sac: string; unit: string; gst_rate_bp: number;
+  sale_price_paise: number; purchase_price_paise: number; track_stock: boolean; tracking?: 'none' | 'batch' | 'serial'; category: string; archived_at: string | null;
+};
+export type QuoteLine = { id: string; item: string | null; description: string; hsn_sac: string; qty: string; unit: string;
+  rate_paise: number; discount_paise: number; gst_rate_bp: number; taxable_paise: number; tax_paise: number };
+export type Quote = {
+  id: string; deal: string | null; contact: string; contact_name: string; number: string;
+  status: 'draft' | 'sent' | 'accepted' | 'declined' | 'expired'; issued_on: string | null; valid_until: string | null;
+  place_of_supply: string; subtotal_paise: number; discount_paise: number; tax_paise: number; total_paise: number;
+  terms: string; lines: QuoteLine[]; created_at: string;
+};
+export type OrderLine = { id: string; item: string; qty: string; rate_paise: number; discount_paise: number; gst_rate_bp: number; notes: string };
+export type Order = {
+  id: string; number: string; contact: string | null; contact_name: string | null; channel: string;
+  status: 'draft' | 'confirmed' | 'fulfilled' | 'completed' | 'cancelled'; payment_status: 'unpaid' | 'partial' | 'paid';
+  subtotal_paise: number; tax_paise: number; total_paise: number; paid_paise: number; lines: OrderLine[];
+  ref_type: string; ref_id: string | null; notes: string; created_at: string;
 };
 export type TimelineEvent = { id: string; module: string; type: string; payload: Record<string, string>; occurred_at: string };
 export type ResultRow = { module: string; metric: string; unit: string; total: number; last_30d: number; events: number };
@@ -56,7 +79,8 @@ async function request<T>(path: string, init?: { method?: string; body?: unknown
     body: init?.body === undefined ? undefined : JSON.stringify(init.body),
   });
   if (!res.ok) throw new ApiError(res.status, await res.text());
-  return (res.status === 204 ? undefined : await res.json()) as T;
+  if (res.status === 204) return undefined as T;
+  return (res.headers.get('content-type')?.includes('text/csv') ? await res.text() : await res.json()) as T;
 }
 
 export function openTenant(tenant: Tenant, userId: string, tenants?: Tenant[]) {
@@ -122,10 +146,15 @@ export async function logout() {
 export function useApi<T>(path: string | null, pollMs?: number) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState<string>();
+  const current = useRef(path); // a late answer for the path before (a tab switched mid-request) must not overwrite this one
   const reload = useCallback(() => {
     if (!path) return Promise.resolve();
-    return api<T>(path).then((d) => { setData(d); setError(undefined); }, (e: Error) => setError(e.message));
+    return api<T>(path).then(
+      (d) => { if (current.current === path) { setData(d); setError(undefined); } },
+      (e: Error) => { if (current.current === path) setError(e.message); },
+    );
   }, [path]);
+  useEffect(() => { current.current = path; }, [path]);
   useEffect(() => {
     setData(undefined);
     reload();
@@ -170,15 +199,27 @@ export type ChannelAccount = { id: string; channel: string; display_name: string
 export type Campaign = {
   id: string; kind: string; name: string; channel_account: string; channel: string; template: string | null; subject: string;
   body: string; segment: string | null; status: 'draft' | 'scheduled' | 'sending' | 'done' | 'cancelled'; scheduled_at: string | null;
-  counts: { recipients?: number; skipped_no_consent?: number; opted_out?: number; demo?: boolean }; created_at: string;
+  counts: { recipients?: number; skipped_no_consent?: number; opted_out?: number; demo?: boolean; error?: unknown }; created_at: string;
+  variables: string[]; delivery: Partial<Record<'pending' | 'sent' | 'delivered' | 'read' | 'failed' | 'skipped', number>>;
 };
 export type SegmentFilter = { lifecycle_stage?: string[]; source?: string[]; tags?: string[]; language?: string };
 export type Segment = { id: string; name: string; filter: SegmentFilter };
 export type Audience = { contacts: number; agreed: number; opted_out: number };
 export type Template = {
   id: string; channel_account: string; name: string; language: string; category: string; body: string; variables: string[];
-  provider_status: 'draft' | 'pending' | 'approved' | 'rejected'; dlt_template_id: string;
+  provider_status: 'draft' | 'pending' | 'approved' | 'rejected' | 'paused' | 'disabled'; dlt_template_id: string;
+  rejection_reason?: string; external_id?: string;
 };
+/** How many {{n}} gaps a template body has. */
+export const gapCount = (body: string) => Math.max(0, ...[...body.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1])));
+export type BotReply = {
+  id: string; channel_account: string; trigger: 'welcome' | 'keyword' | 'fallback'; keywords: string[]; body: string; buttons: string[];
+  handover: boolean; position: number; enabled: boolean;
+};
+export type WhatsAppNumber = {
+  id: string; display_name: string; display_phone: string; phone_number_id: string; waba_id: string; quality_rating: string; status: string; live: boolean;
+};
+export type WhatsAppStatus = { missing: string[]; app_id: string; config_id: string; graph_version: string; webhook_url: string; numbers: WhatsAppNumber[] };
 export type Agent = {
   id: string; kind: 'chat' | 'voice'; channel_account: string | null; name: string; instructions: string; knowledge: string;
   tone: string; language: string; handover_rules: Record<string, unknown>; enabled: boolean;

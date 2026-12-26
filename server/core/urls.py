@@ -5,6 +5,7 @@ from . import dashboard, endpoints, views
 
 urlpatterns = [
     path("health", views.health),
+    path("jobs/tick", views.tick),
     path("me", views.me),
     path("tenants", endpoints.signup),
     path("tenant", endpoints.tenant),

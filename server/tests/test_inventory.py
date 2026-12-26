@@ -158,3 +158,19 @@ def test_reorder_alert_once(stock):
     with tenant_context(a.id):
         assert Notification.objects.filter(kind="inventory.reorder", user_id=ua).count() == 1
         assert StockLevel.objects.filter(item_id=item["id"]).count() == 1
+
+
+@pytest.mark.django_db
+def test_stock_rows(stock, two_tenants):
+    a, _, c, wh, wh2, item, _, buyer = stock
+    mv(c, item, wh, "10", "opening", unit_cost_paise=100)
+    mv(c, item, wh2, "4", "opening", unit_cost_paise=100)
+    with tenant_context(a.id):
+        ItemSetting.objects.filter(item_id=item["id"], warehouse_id=wh["id"]).update(reorder_level=8)
+    d = c.post(f"{INV}/deliveries", {"contact": str(buyer.id), "lines": [{"item": item["id"], "qty": "3"}]}, format="json").json()
+    c.post(f"{INV}/deliveries/{d['id']}/dispatch")
+    rows = {r["warehouse_name"]: r for r in c.get(f"{INV}/stock").json()}
+    main = rows["Main"]
+    assert (Decimal(main["on_hand"]), Decimal(main["reorder_level"]), main["value_paise"], Decimal(main["sold_30d"])) == (7, 8, 700, 3)
+    assert Decimal(rows["Shop"]["on_hand"]) == 4 and rows["Shop"]["reorder_level"] is None and Decimal(rows["Shop"]["sold_30d"]) == 0
+    assert client_for(two_tenants[3], two_tenants[2]).get(f"{INV}/stock").json() == []  # tenant B sees none of it

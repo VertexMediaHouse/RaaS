@@ -1,257 +1,290 @@
-// Generated from docs/designs by scripts/design2tsx.py. Sample data from the designs; src/mock.tsx makes
-// the buttons work on it. Wire to the API by hand, then remove this screen from SCREENS in the script.
-import { Mock } from '../mock';
+import { BadgeCheck, Plus, Store } from 'lucide-react';
+import { type FormEvent, useState } from 'react';
+import { api, useApi, useList } from '../api';
+import { ago, inr, shortDate } from '../format';
+import { Chip, FilterSelect, FormError, Panel, plural, useRun } from '../kit';
+import { Empty, ErrorNote, Field, Loading, Modal, PageHeader, SegmentedTabs, btn, inputCls } from '../ui';
+
+export type Profile = { display_name: string; city: string; industries: string[]; description: string; gstin_verified: boolean };
+export type Requirement = {
+  id: string; title: string; description: string; category: string; city: string; quantity: string; closes_on: string | null;
+  budget_min_paise: number | null; budget_max_paise: number | null; status: 'open' | 'closed' | 'fulfilled'; created_at: string;
+  buyer: string; buyer_verified: boolean; mine: boolean;
+};
+export type Quote = {
+  id: string; requirement: string; message: string; price_paise: number | null; status: 'sent' | 'shortlisted' | 'accepted' | 'declined';
+  seller: string; requirement_title: string | null; mine: boolean; created_at: string;
+};
+type Message = { id: string; body: string; sender: string; mine: boolean; created_at: string };
+
+const TABS = ['For you', 'All', 'My posts'] as const;
+const TONE = { sent: 'plain', shortlisted: 'warn', accepted: 'good', declined: 'bad' } as const;
+const STATUS = { sent: 'Sent', shortlisted: 'Shortlisted', accepted: 'Accepted', declined: 'Declined' };
+const rupees = (v: string) => (v.trim() ? Math.round(Number(v) * 100) : null);
+const options = (values: string[]): [string, string][] => [['all', 'All'], ...[...new Set(values.filter(Boolean))].sort().map((v): [string, string] => [v, v])];
 
 export default function Requirements() {
+  const profile = useApi<Profile | null>('/marketplace/profile');
+  const reqs = useList<Requirement>('/marketplace/requirements?limit=500');
+  const quotes = useList<Quote>('/marketplace/responses?limit=500');
+  const [tab, setTab] = useState<(typeof TABS)[number]>('For you');
+  const [filter, setFilter] = useState({ city: 'all', category: 'all' });
+  const [open, setOpen] = useState<Requirement>();
+  const [editProfile, setEditProfile] = useState(false);
+  const reload = () => Promise.all([reqs.reload(), quotes.reload()]);
+
+  const me = profile.data;
+  const mine = (reqs.data ?? []).filter((r) => r.mine);
+  const others = (reqs.data ?? []).filter((r) => !r.mine && r.status === 'open');
+  const industries = (me?.industries ?? []).map((i) => i.toLowerCase());
+  const matches = (r: Requirement) => industries.includes(r.category.toLowerCase());
+  const pool = tab === 'My posts' ? mine : tab === 'For you' && industries.length ? others.filter(matches) : others;
+  const rows = pool.filter((r) => (filter.city === 'all' || r.city === filter.city) && (filter.category === 'all' || r.category === filter.category));
+  const myQuote = (r: Requirement) => quotes.data?.find((q) => q.mine && q.requirement === r.id);
+  const received = (r: Requirement) => (quotes.data ?? []).filter((q) => q.requirement === r.id && !q.mine);
+  const err = profile.error || reqs.error || quotes.error;
+
   return (
-    <Mock className="dz min-h-0 flex-1 overflow-y-auto">
-      <div style={{ display: "flex", flexDirection: "column", gap: "20px", padding: "28px 32px 40px", minWidth: "0" }}>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", gap: "16px" }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-            <span style={{ fontSize: "12.5px", fontWeight: "500", color: "#6E6963" }}>Requirements</span>
-            <h1 style={{ margin: "0", fontWeight: "600", fontSize: "30px", letterSpacing: "-0.02em" }}>Requirement board</h1>
-            <p style={{ margin: "0", fontSize: "14px", color: "#5F5B55" }}>
-              Businesses on RaaS post what they need; others send quotes. Every reply becomes a lead in your Sales module.
+    <div className="min-h-0 flex-1 overflow-y-auto pb-10">
+      <PageHeader title="Requirement board" breadcrumb="Requirements"
+        sub="Businesses on RaaS post what they need; others send quotes. Every quote you send becomes a lead in Sales.">
+        <button type="button" className={btn.ghost} onClick={() => setEditProfile(true)}><Store className="size-4" />{me ? 'Your profile' : 'Set up your profile'}</button>
+      </PageHeader>
+      {err && <ErrorNote message={err} />}
+      {!reqs.data || !quotes.data || profile.data === undefined ? !err && <Loading /> : (
+        <div className="space-y-4 px-6 lg:px-8">
+          {!me && (
+            <p role="note" className="flex flex-wrap items-center gap-3 rounded-[10px] border border-line bg-paper px-4 py-2.5 text-[13px]">
+              Other businesses see your name before they deal with you. Fill in your profile to post or quote.
+              <button type="button" className={btn.dark} onClick={() => setEditProfile(true)}>Set up profile</button>
             </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedTabs options={[...TABS]} value={tab} onChange={(t) => { setTab(t); setFilter({ city: 'all', category: 'all' }); }} />
+            <FilterSelect label="City" value={filter.city} onChange={(city) => setFilter({ ...filter, city })} options={options(pool.map((r) => r.city))} />
+            <FilterSelect label="Category" value={filter.category} onChange={(category) => setFilter({ ...filter, category })} options={options(pool.map((r) => r.category))} />
+            <span className="ml-auto text-xs text-ink-soft">
+              {tab === 'My posts' ? plural(rows.length, 'post') : industries.length ? `${plural(others.filter(matches).length, 'requirement')} match your products` : plural(rows.length, 'open requirement')}
+            </span>
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-            <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "44px", padding: "0 16px", borderRadius: "10px", border: "0", background: "#FF4D31", color: "#141414", fontWeight: "600", fontFamily: "inherit", fontSize: "13.5px", whiteSpace: "nowrap", cursor: "pointer" }}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 5v14M5 12h14" />
-              </svg>
-              Post requirement
-            </button>
-          </div>
-        </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
-            <div role="group" aria-label="Feed" style={{ display: "flex", padding: "3px", border: "1px solid #E2DED7", borderRadius: "10px", background: "#FFFFFF" }}>
-              <button aria-pressed="true" style={{ minHeight: "36px", padding: "0 12px", border: "0", borderRadius: "7px", background: "#141414", fontFamily: "inherit", fontSize: "13px", fontWeight: "500", color: "#FFFFFF", cursor: "pointer" }}>For you</button>
-              <button style={{ minHeight: "36px", padding: "0 12px", border: "0", borderRadius: "7px", background: "transparent", fontFamily: "inherit", fontSize: "13px", color: "#5F5B55", cursor: "pointer" }}>All</button>
-              <button style={{ minHeight: "36px", padding: "0 12px", border: "0", borderRadius: "7px", background: "transparent", fontFamily: "inherit", fontSize: "13px", color: "#5F5B55", cursor: "pointer" }}>My posts</button>
-            </div>
-            <button style={{ display: "inline-flex", alignItems: "center", gap: "6px", minHeight: "36px", padding: "0 12px", border: "1px solid #E2DED7", borderRadius: "999px", background: "#FFFFFF", fontFamily: "inherit", fontSize: "13px", cursor: "pointer" }}>
-              <span style={{ color: "#6E6963" }}>City</span>
-              {" Gujarat"}
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#6E6963" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
-                <path d="M6 9l6 6 6-6" />
-              </svg>
-            </button>
-            <button style={{ display: "inline-flex", alignItems: "center", gap: "6px", minHeight: "36px", padding: "0 12px", border: "1px solid #E2DED7", borderRadius: "999px", background: "#FFFFFF", fontFamily: "inherit", fontSize: "13px", cursor: "pointer" }}>
-              <span style={{ color: "#6E6963" }}>Category</span>
-              {" All"}
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#6E6963" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
-                <path d="M6 9l6 6 6-6" />
-              </svg>
-            </button>
-            <span style={{ marginLeft: "auto", fontSize: "13px", color: "#5F5B55" }}>3 new requirements match your products</span>
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 340px", gap: "16px", alignItems: "start" }}>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(320px, 100%), 1fr))", gap: "16px", alignItems: "start" }}>
-              <article style={{ display: "flex", flexDirection: "column", gap: "12px", padding: "18px", background: "#FFFFFF", border: "1px solid #FFB9A8", borderRadius: "14px" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "8px" }}>
-                  <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FF4D31", color: "#141414", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Matches your products</span>
-                  <span style={{ fontSize: "12px", color: "#6E6963" }}>2 h ago</span>
-                </div>
-                <span style={{ fontSize: "16px", fontWeight: "600", lineHeight: "1.35" }}>Steel water bottles 500 ml with company logo</span>
-                <dl style={{ margin: "0", display: "grid", gridTemplateColumns: "auto 1fr", gap: "6px 12px", fontSize: "13px" }}>
-                  <dt style={{ color: "#5F5B55" }}>Quantity</dt>
-                  <dd style={{ margin: "0" }}>1,000 pieces</dd>
-                  <dt style={{ color: "#5F5B55" }}>Deliver to</dt>
-                  <dd style={{ margin: "0" }}>Ahmedabad</dd>
-                </dl>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", paddingTop: "12px", borderTop: "1px solid #EEEBE6" }}>
-                  <span style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12.5px" }}>
-                    <span style={{ fontWeight: "500" }}>Orbit Software Pvt Ltd</span>
-                    <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Verified · GST checked</span>
-                  </span>
-                  <span style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <span style={{ fontSize: "12px", color: "#6E6963" }}>2 quotes</span>
-                    <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #141414", background: "#141414", color: "#FFFFFF", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Send quote</button>
-                  </span>
-                </div>
-              </article>
-              <article style={{ display: "flex", flexDirection: "column", gap: "12px", padding: "18px", background: "#FFFFFF", border: "1px solid #FFB9A8", borderRadius: "14px" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "8px" }}>
-                  <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FF4D31", color: "#141414", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Matches your products</span>
-                  <span style={{ fontSize: "12px", color: "#6E6963" }}>5 h ago</span>
-                </div>
-                <span style={{ fontSize: "16px", fontWeight: "600", lineHeight: "1.35" }}>Vacuum flasks for staff Diwali gifts next year</span>
-                <dl style={{ margin: "0", display: "grid", gridTemplateColumns: "auto 1fr", gap: "6px 12px", fontSize: "13px" }}>
-                  <dt style={{ color: "#5F5B55" }}>Quantity</dt>
-                  <dd style={{ margin: "0" }}>350 pieces</dd>
-                  <dt style={{ color: "#5F5B55" }}>Deliver to</dt>
-                  <dd style={{ margin: "0" }}>Gandhinagar</dd>
-                </dl>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", paddingTop: "12px", borderTop: "1px solid #EEEBE6" }}>
-                  <span style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12.5px" }}>
-                    <span style={{ fontWeight: "500" }}>Sunrise Hospitals</span>
-                    <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Verified · GST checked</span>
-                  </span>
-                  <span style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <span style={{ fontSize: "12px", color: "#6E6963" }}>1 quotes</span>
-                    <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #141414", background: "#141414", color: "#FFFFFF", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Send quote</button>
-                  </span>
-                </div>
-              </article>
-              <article style={{ display: "flex", flexDirection: "column", gap: "12px", padding: "18px", background: "#FFFFFF", border: "1px solid #E7E4DE", borderRadius: "14px" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "8px" }}>
-                  <span style={{ fontSize: "12px", color: "#6E6963" }}>1 d ago</span>
-                </div>
-                <span style={{ fontSize: "16px", fontWeight: "600", lineHeight: "1.35" }}>5-ply corrugated boxes, 18×12×10 in</span>
-                <dl style={{ margin: "0", display: "grid", gridTemplateColumns: "auto 1fr", gap: "6px 12px", fontSize: "13px" }}>
-                  <dt style={{ color: "#5F5B55" }}>Quantity</dt>
-                  <dd style={{ margin: "0" }}>2,000 boxes</dd>
-                  <dt style={{ color: "#5F5B55" }}>Deliver to</dt>
-                  <dd style={{ margin: "0" }}>Ahmedabad</dd>
-                </dl>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", paddingTop: "12px", borderTop: "1px solid #EEEBE6" }}>
-                  <span style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12.5px" }}>
-                    <span style={{ fontWeight: "500" }}>Shubh Foods</span>
-                    <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Verified · GST checked</span>
-                  </span>
-                  <span style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <span style={{ fontSize: "12px", color: "#6E6963" }}>6 quotes</span>
-                    <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>View</button>
-                  </span>
-                </div>
-              </article>
-              <article style={{ display: "flex", flexDirection: "column", gap: "12px", padding: "18px", background: "#FFFFFF", border: "1px solid #E7E4DE", borderRadius: "14px" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "8px" }}>
-                  <span style={{ fontSize: "12px", color: "#6E6963" }}>1 d ago</span>
-                </div>
-                <span style={{ fontSize: "16px", fontWeight: "600", lineHeight: "1.35" }}>Tempo on monthly rent for city deliveries</span>
-                <dl style={{ margin: "0", display: "grid", gridTemplateColumns: "auto 1fr", gap: "6px 12px", fontSize: "13px" }}>
-                  <dt style={{ color: "#5F5B55" }}>Quantity</dt>
-                  <dd style={{ margin: "0" }}>2 tempos</dd>
-                  <dt style={{ color: "#5F5B55" }}>Deliver to</dt>
-                  <dd style={{ margin: "0" }}>Ahmedabad</dd>
-                </dl>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", paddingTop: "12px", borderTop: "1px solid #EEEBE6" }}>
-                  <span style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12.5px" }}>
-                    <span style={{ fontWeight: "500" }}>Patel Hardware</span>
-                    <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Verified · GST checked</span>
-                  </span>
-                  <span style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <span style={{ fontSize: "12px", color: "#6E6963" }}>4 quotes</span>
-                    <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>View</button>
-                  </span>
-                </div>
-              </article>
-              <article style={{ display: "flex", flexDirection: "column", gap: "12px", padding: "18px", background: "#FFFFFF", border: "1px solid #E7E4DE", borderRadius: "14px" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "8px" }}>
-                  <span style={{ fontSize: "12px", color: "#6E6963" }}>2 d ago</span>
-                </div>
-                <span style={{ fontSize: "16px", fontWeight: "600", lineHeight: "1.35" }}>Printing vendor for product labels</span>
-                <dl style={{ margin: "0", display: "grid", gridTemplateColumns: "auto 1fr", gap: "6px 12px", fontSize: "13px" }}>
-                  <dt style={{ color: "#5F5B55" }}>Quantity</dt>
-                  <dd style={{ margin: "0" }}>5,000 labels / month</dd>
-                  <dt style={{ color: "#5F5B55" }}>Deliver to</dt>
-                  <dd style={{ margin: "0" }}>Ahmedabad</dd>
-                </dl>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", paddingTop: "12px", borderTop: "1px solid #EEEBE6" }}>
-                  <span style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12.5px" }}>
-                    <span style={{ fontWeight: "500" }}>Freshly Co.</span>
-                    <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Verified · GST checked</span>
-                  </span>
-                  <span style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <span style={{ fontSize: "12px", color: "#6E6963" }}>5 quotes</span>
-                    <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>View</button>
-                  </span>
-                </div>
-              </article>
-              <article style={{ display: "flex", flexDirection: "column", gap: "12px", padding: "18px", background: "#FFFFFF", border: "1px solid #FFB9A8", borderRadius: "14px" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "8px" }}>
-                  <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FF4D31", color: "#141414", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Matches your products</span>
-                  <span style={{ fontSize: "12px", color: "#6E6963" }}>3 d ago</span>
-                </div>
-                <span style={{ fontSize: "16px", fontWeight: "600", lineHeight: "1.35" }}>Commercial kitchen utensils for new hotel</span>
-                <dl style={{ margin: "0", display: "grid", gridTemplateColumns: "auto 1fr", gap: "6px 12px", fontSize: "13px" }}>
-                  <dt style={{ color: "#5F5B55" }}>Quantity</dt>
-                  <dd style={{ margin: "0" }}>Full set, 60 rooms</dd>
-                  <dt style={{ color: "#5F5B55" }}>Deliver to</dt>
-                  <dd style={{ margin: "0" }}>Udaipur</dd>
-                </dl>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", paddingTop: "12px", borderTop: "1px solid #EEEBE6" }}>
-                  <span style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12.5px" }}>
-                    <span style={{ fontWeight: "500" }}>Ananya Hotels</span>
-                    <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Verified · GST checked</span>
-                  </span>
-                  <span style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <span style={{ fontSize: "12px", color: "#6E6963" }}>3 quotes</span>
-                    <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #141414", background: "#141414", color: "#FFFFFF", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Send quote</button>
-                  </span>
-                </div>
-              </article>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-              <section aria-labelledby="requirements-h44" style={{ display: "flex", flexDirection: "column", gap: "16px", padding: "22px", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px", overflow: "hidden", minWidth: "0" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
-                  <h2 id="requirements-h44" style={{ margin: "0", fontSize: "18px", fontWeight: "600" }}>Post a requirement</h2>
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                  <label htmlFor="requirements-r1" style={{ fontSize: "13px", fontWeight: "500" }}>What do you need?</label>
-                  <input id="requirements-r1" type="text" placeholder="e.g. 2,000 cartons, 5-ply" style={{ minHeight: "44px", padding: "0 12px", border: "1px solid #E2DED7", borderRadius: "10px", background: "#FAF9F7", fontFamily: "inherit", fontSize: "14px" }} />
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "10px" }}>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                    <label htmlFor="requirements-r2" style={{ fontSize: "13px", fontWeight: "500" }}>Quantity</label>
-                    <input id="requirements-r2" type="text" placeholder="2,000" style={{ minHeight: "44px", padding: "0 12px", border: "1px solid #E2DED7", borderRadius: "10px", background: "#FAF9F7", fontFamily: "inherit", fontSize: "14px", minWidth: "0" }} />
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                    <label htmlFor="requirements-r3" style={{ fontSize: "13px", fontWeight: "500" }}>Needed by</label>
-                    <input id="requirements-r3" type="text" placeholder="30 Dec" style={{ minHeight: "44px", padding: "0 12px", border: "1px solid #E2DED7", borderRadius: "10px", background: "#FAF9F7", fontFamily: "inherit", fontSize: "14px", minWidth: "0" }} />
-                  </div>
-                </div>
-                <p style={{ margin: "0", fontSize: "12.5px", lineHeight: "1.5", color: "#5F5B55" }}>
-                  Only verified businesses can quote. Quotes come to your WhatsApp inbox.
-                </p>
-                <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "0", background: "#FF4D31", color: "#141414", fontWeight: "600", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M4 12l16-8-6 16-2.5-6.5z" />
-                  </svg>
-                  Post requirement
-                </button>
-              </section>
-              <section aria-labelledby="requirements-h45" style={{ display: "flex", flexDirection: "column", gap: "4px", padding: "22px", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px", overflow: "hidden", minWidth: "0" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
-                  <h2 id="requirements-h45" style={{ margin: "0", fontSize: "18px", fontWeight: "600" }}>My posts</h2>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "14px", padding: "12px 0" }}>
-                  <span style={{ flex: "none", display: "flex" }}>
-                    <span style={{ width: "32px", height: "32px", flex: "none", borderRadius: "10px", background: "#F1EEE9", display: "grid", placeItems: "center" }}>
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#141414" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M4 8l8-4 8 4v8l-8 4-8-4z" />
-                        <path d="M4 8l8 4 8-4M12 12v8" />
-                      </svg>
-                    </span>
-                  </span>
-                  <div style={{ flex: "1", minWidth: "0", display: "flex", flexDirection: "column", gap: "2px" }}>
-                    <span style={{ fontSize: "14px", fontWeight: "500" }}>2,000 cartons, 5-ply</span>
-                    <span style={{ fontSize: "12.5px", color: "#5F5B55" }}>6 quotes · lowest ₹17.80 / box</span>
-                  </div>
-                  <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Compare</button>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "14px", padding: "12px 0", borderTop: "1px solid #EEEBE6" }}>
-                  <span style={{ flex: "none", display: "flex" }}>
-                    <span style={{ width: "32px", height: "32px", flex: "none", borderRadius: "10px", background: "#F1EEE9", display: "grid", placeItems: "center" }}>
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#141414" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M3 6h11v10H3zM14 9h4l3 3v4h-7" />
-                        <circle cx="7" cy="17.5" r="1.8" />
-                        <circle cx="17" cy="17.5" r="1.8" />
-                      </svg>
-                    </span>
-                  </span>
-                  <div style={{ flex: "1", minWidth: "0", display: "flex", flexDirection: "column", gap: "2px" }}>
-                    <span style={{ fontSize: "14px", fontWeight: "500" }}>Delivery partner, Surat route</span>
-                    <span style={{ fontSize: "12.5px", color: "#5F5B55" }}>2 quotes</span>
-                  </div>
-                </div>
-              </section>
+          <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+            {rows.length ? (
+              <div className="grid items-start gap-4 [grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr))]">
+                {rows.map((r) => {
+                  const q = myQuote(r);
+                  const got = received(r);
+                  return (
+                    <article key={r.id} className="flex flex-col gap-3 rounded-[14px] border border-line bg-surface p-4">
+                      <div className="flex items-center justify-between gap-2 text-xs text-ink-soft">
+                        {r.mine ? <Chip tone={r.status === 'open' ? 'dark' : 'plain'}>{r.status === 'open' ? 'Open' : r.status === 'fulfilled' ? 'Fulfilled' : 'Closed'}</Chip>
+                          : matches(r) ? <Chip tone="good">Matches your products</Chip> : <span>{r.category}</span>}
+                        <span>{ago(r.created_at)}</span>
+                      </div>
+                      <h2 className="text-[15px] leading-snug font-semibold">{r.title}</h2>
+                      <dl className="grid grid-cols-[88px_1fr] gap-x-2 gap-y-1 text-[13px]">
+                        <dt className="text-ink-soft">Quantity</dt><dd>{r.quantity || '–'}</dd>
+                        <dt className="text-ink-soft">Deliver to</dt><dd>{r.city || '–'}</dd>
+                        <dt className="text-ink-soft">Needed by</dt><dd>{r.closes_on ? shortDate(r.closes_on) : '–'}</dd>
+                      </dl>
+                      <div className="flex items-end justify-between gap-2 border-t border-line pt-2.5">
+                        <span className="min-w-0 text-xs">
+                          <span className="block truncate font-medium">{r.mine ? 'You' : r.buyer}</span>
+                          {r.buyer_verified && <span className="inline-flex items-center gap-1 text-ink-soft"><BadgeCheck className="size-3.5" />GST checked</span>}
+                        </span>
+                        {r.mine ? <span className="flex items-center gap-2 text-xs text-ink-soft">{plural(got.length, 'quote')}
+                          <button type="button" className={btn.ghost} onClick={() => setOpen(r)} aria-label={`Compare quotes for ${r.title}`}>Compare</button></span>
+                          : q ? <span className="flex items-center gap-2"><Chip tone={TONE[q.status]}>{`You quoted · ${STATUS[q.status]}`}</Chip>
+                            <button type="button" className={btn.ghost} onClick={() => setOpen(r)} aria-label={`View ${r.title}`}>View</button></span>
+                            : <button type="button" className={btn.dark} onClick={() => (me ? setOpen(r) : setEditProfile(true))} aria-label={`Send quote for ${r.title}`}>Send quote</button>}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : <Empty title={tab === 'My posts' ? 'Nothing posted yet' : 'No requirements here'}>{tab === 'My posts' ? 'Post what you need and businesses send quotes.' : 'Try All, or another city or category.'}</Empty>}
+            <div className="space-y-4">
+              <PostForm ready={!!me} onPosted={reload} onNeedProfile={() => setEditProfile(true)} />
+              <Panel title="My posts">
+                {mine.filter((r) => r.status === 'open').length ? (
+                  <ul className="divide-y divide-line">
+                    {mine.filter((r) => r.status === 'open').map((r) => {
+                      const got = received(r);
+                      const low = Math.min(...got.map((q) => q.price_paise ?? Infinity));
+                      return (
+                        <li key={r.id} className="flex items-center justify-between gap-3 px-5 py-3">
+                          <span className="min-w-0 text-[13px]"><span className="block truncate font-medium">{r.title}</span>
+                            <span className="text-xs text-ink-soft">{plural(got.length, 'quote')}{Number.isFinite(low) ? ` · lowest ${inr(low)}` : ''}</span></span>
+                          {got.length > 0 && <button type="button" className={btn.ghost} onClick={() => setOpen(r)}>Compare</button>}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : <p className="p-5 text-[13px] text-ink-soft">No open posts.</p>}
+              </Panel>
             </div>
           </div>
         </div>
-      </div>
-    </Mock>
+      )}
+      {editProfile && <ProfileForm profile={me ?? null} onClose={() => setEditProfile(false)} onSaved={profile.reload} />}
+      {open && (open.mine ? <Compare req={open} quotes={received(open)} onClose={() => setOpen(undefined)} onDone={reload} />
+        : <QuoteForm req={open} quote={myQuote(open)} onClose={() => setOpen(undefined)} onDone={reload} />)}
+    </div>
+  );
+}
+
+function PostForm({ ready, onPosted, onNeedProfile }: { ready: boolean; onPosted: () => unknown; onNeedProfile: () => void }) {
+  const blank = { title: '', quantity: '', closes_on: '', city: '', category: '', description: '' };
+  const [f, setF] = useState(blank);
+  const { run, busy, error } = useRun(onPosted);
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!ready) return onNeedProfile();
+    if (await run(() => api('/marketplace/requirements', { method: 'POST', body: { ...f, closes_on: f.closes_on || null } }))) setF(blank);
+  };
+  return (
+    <Panel title="Post a requirement">
+      <form onSubmit={submit} className="space-y-3 p-5">
+        <Field label="What do you need?"><input className={inputCls} required value={f.title} onChange={set('title')} placeholder="e.g. 2,000 cartons, 5-ply" /></Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Quantity"><input className={inputCls} value={f.quantity} onChange={set('quantity')} placeholder="2,000" /></Field>
+          <Field label="Needed by"><input className={inputCls} type="date" value={f.closes_on} onChange={set('closes_on')} /></Field>
+          <Field label="Deliver to"><input className={inputCls} value={f.city} onChange={set('city')} placeholder="City" /></Field>
+          <Field label="Category"><input className={inputCls} value={f.category} onChange={set('category')} placeholder="Packaging" /></Field>
+        </div>
+        <Field label="Details"><textarea className={inputCls} rows={2} value={f.description} onChange={set('description')} /></Field>
+        <FormError message={error} />
+        <button type="submit" className={`${btn.primary} w-full`} disabled={busy}><Plus className="size-4" />Post requirement</button>
+      </form>
+    </Panel>
+  );
+}
+
+function Facts({ req: r }: { req: Requirement }) {
+  const budget = [r.budget_min_paise, r.budget_max_paise].filter((v) => v != null).map((v) => inr(v!)).join(' – ');
+  return (
+    <>
+      <p className="text-xs text-ink-soft">{[r.mine ? 'You' : r.buyer, r.city, r.quantity, r.closes_on && `by ${shortDate(r.closes_on)}`, budget && `budget ${budget}`].filter(Boolean).join(' · ')}</p>
+      {r.description && <p className="mt-2 text-[13px] whitespace-pre-line">{r.description}</p>}
+    </>
+  );
+}
+
+function QuoteForm({ req, quote, onClose, onDone }: { req: Requirement; quote?: Quote; onClose: () => void; onDone: () => unknown }) {
+  const [f, setF] = useState({ message: quote?.message ?? '', price: quote?.price_paise != null ? String(quote.price_paise / 100) : '' });
+  const { run, busy, error } = useRun(onDone);
+  const editable = !quote || quote.status === 'sent';
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const body = { message: f.message, price_paise: rupees(f.price) };
+    if (await run(() => (quote ? api(`/marketplace/responses/${quote.id}`, { method: 'PATCH', body }) : api('/marketplace/responses', { method: 'POST', body: { ...body, requirement: req.id } })))) onClose();
+  };
+  return (
+    <Modal title={req.title} onClose={onClose}>
+      <Facts req={req} />
+      {quote && <p className="mt-3"><Chip tone={TONE[quote.status]}>{`Your quote · ${STATUS[quote.status]}`}</Chip></p>}
+      <form onSubmit={submit} className="mt-4 space-y-3">
+        <Field label="Your quote"><textarea className={inputCls} rows={3} required disabled={!editable} value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} placeholder="Rate, delivery time, terms" /></Field>
+        <Field label="Total price (₹)"><input className={inputCls} type="number" min="0" step="0.01" disabled={!editable} value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} /></Field>
+        <FormError message={error} />
+        {editable && (
+          <div className="flex justify-end gap-2">
+            {quote && <button type="button" className={btn.danger} disabled={busy} onClick={async () => { if (await run(() => api(`/marketplace/responses/${quote.id}`, { method: 'DELETE' }))) onClose(); }}>Withdraw</button>}
+            <button type="submit" className={btn.primary} disabled={busy}>{quote ? 'Save quote' : 'Send quote'}</button>
+          </div>
+        )}
+      </form>
+      {quote && <Thread response={quote.id} />}
+    </Modal>
+  );
+}
+
+function Compare({ req, quotes, onClose, onDone }: { req: Requirement; quotes: Quote[]; onClose: () => void; onDone: () => unknown }) {
+  const [chat, setChat] = useState<string>();
+  const { run, busy, error } = useRun(onDone);
+  const sorted = [...quotes].sort((a, b) => (a.price_paise ?? Infinity) - (b.price_paise ?? Infinity));
+  const decide = (q: Quote, verb: 'shortlist' | 'accept' | 'decline') => run(() => api(`/marketplace/responses/${q.id}/${verb}`, { method: 'POST' }));
+  const close = (status: 'fulfilled' | 'closed') => run(() => api(`/marketplace/requirements/${req.id}`, { method: 'PATCH', body: { status } })).then((ok) => ok && onClose());
+  return (
+    <Modal title={req.title} onClose={onClose}>
+      <Facts req={req} />
+      <FormError message={error} />
+      {sorted.length ? (
+        <ul className="mt-4 divide-y divide-line rounded-[12px] border border-line">
+          {sorted.map((q) => (
+            <li key={q.id} className="space-y-2 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium">{q.seller}</span>
+                <span className="flex items-center gap-2"><span className="num text-[13px] font-semibold">{q.price_paise != null ? inr(q.price_paise) : 'No price'}</span><Chip tone={TONE[q.status]}>{STATUS[q.status]}</Chip></span>
+              </div>
+              <p className="text-[13px] text-ink-soft">{q.message}</p>
+              <div className="flex flex-wrap gap-2">
+                {q.status === 'sent' && <button type="button" className={btn.ghost} disabled={busy} onClick={() => decide(q, 'shortlist')} aria-label={`Shortlist ${q.seller}`}>Shortlist</button>}
+                {['sent', 'shortlisted'].includes(q.status) && <>
+                  <button type="button" className={btn.dark} disabled={busy} onClick={() => decide(q, 'accept')} aria-label={`Accept ${q.seller}`}>Accept</button>
+                  <button type="button" className={btn.ghost} disabled={busy} onClick={() => decide(q, 'decline')} aria-label={`Decline ${q.seller}`}>Decline</button></>}
+                <button type="button" className={btn.ghost} onClick={() => setChat(chat === q.id ? undefined : q.id)} aria-label={`Chat with ${q.seller}`}>{chat === q.id ? 'Hide chat' : 'Chat'}</button>
+              </div>
+              {chat === q.id && <Thread response={q.id} />}
+            </li>
+          ))}
+        </ul>
+      ) : <p className="mt-4 text-[13px] text-ink-soft">No quotes yet. Businesses that match see it on their board.</p>}
+      {req.status === 'open' && (
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          {!quotes.length && <button type="button" className={btn.danger} disabled={busy} onClick={() => run(() => api(`/marketplace/requirements/${req.id}`, { method: 'DELETE' })).then((ok) => ok && onClose())}>Delete</button>}
+          <button type="button" className={btn.ghost} disabled={busy} onClick={() => close('closed')}>Close without buying</button>
+          <button type="button" className={btn.primary} disabled={busy} onClick={() => close('fulfilled')}>Mark fulfilled</button>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function Thread({ response }: { response: string }) {
+  const msgs = useList<Message>(`/marketplace/messages?response=${response}&limit=500`);
+  const [body, setBody] = useState('');
+  const { run, busy, error } = useRun(msgs.reload);
+  const send = async (e: FormEvent) => {
+    e.preventDefault();
+    if (await run(() => api('/marketplace/messages', { method: 'POST', body: { response, body } }))) setBody('');
+  };
+  return (
+    <div className="mt-3 space-y-2 rounded-[10px] bg-paper p-3">
+      {(msgs.data ?? []).map((m) => (
+        <p key={m.id} className={`max-w-[85%] rounded-[10px] px-3 py-2 text-[13px] ${m.mine ? 'ml-auto bg-ink text-white' : 'bg-surface'}`}>
+          {!m.mine && <span className="block text-[11px] font-medium text-ink-soft">{m.sender}</span>}{m.body}
+        </p>
+      ))}
+      <form onSubmit={send} className="flex gap-2">
+        <input className={inputCls} aria-label="Message" value={body} onChange={(e) => setBody(e.target.value)} placeholder="Write a message" required />
+        <button type="submit" className={btn.dark} disabled={busy}>Send</button>
+      </form>
+      <FormError message={error} />
+    </div>
+  );
+}
+
+function ProfileForm({ profile, onClose, onSaved }: { profile: Profile | null; onClose: () => void; onSaved: () => unknown }) {
+  const [f, setF] = useState({ display_name: profile?.display_name ?? '', city: profile?.city ?? '', industries: (profile?.industries ?? []).join(', '), description: profile?.description ?? '' });
+  const { run, busy, error } = useRun(onSaved);
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const body = { ...f, industries: f.industries.split(',').map((s) => s.trim()).filter(Boolean) };
+    if (await run(() => api('/marketplace/profile', { method: 'PUT', body }))) onClose();
+  };
+  return (
+    <Modal title="Your marketplace profile" onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3">
+        <Field label="Business name"><input className={inputCls} required value={f.display_name} onChange={set('display_name')} /></Field>
+        <Field label="City"><input className={inputCls} value={f.city} onChange={set('city')} /></Field>
+        <Field label="What you sell (comma separated)"><input className={inputCls} value={f.industries} onChange={set('industries')} placeholder="Building material, Hardware" /></Field>
+        <Field label="About"><textarea className={inputCls} rows={2} value={f.description} onChange={set('description')} /></Field>
+        <p className="text-xs text-ink-soft">Requirements in these categories show under For you. {profile?.gstin_verified ? 'GST checked.' : 'The GST check is done by RaaS.'}</p>
+        <FormError message={error} />
+        <div className="flex justify-end"><button type="submit" className={btn.primary} disabled={busy}>Save profile</button></div>
+      </form>
+    </Modal>
   );
 }

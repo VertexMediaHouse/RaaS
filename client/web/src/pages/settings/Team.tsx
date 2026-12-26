@@ -1,288 +1,189 @@
-// Generated from docs/designs by scripts/design2tsx.py. Sample data from the designs; src/mock.tsx makes
-// the buttons work on it. Wire to the API by hand, then remove this screen from SCREENS in the script.
-import { Mock } from '../../mock';
+import { Plus, UserPlus } from 'lucide-react';
+import { type FormEvent, useState } from 'react';
+import { type Member, api, useList } from '../../api';
+import { Chip, DataTable, FormError, Panel, plural, td, useRun } from '../../kit';
+import { ErrorNote, Field, Loading, Modal, PageHeader, btn, inputCls } from '../../ui';
+
+export type TeamMember = Member & { phone: string; custom_role: string | null };
+export type Role = { id: string; name: string; permissions: string[]; record_scope: 'all' | 'team' | 'own' };
+type Level = 'none' | 'view' | 'full';
+
+// Rows of the role table: a label and the permission prefixes it stands for. Full = '<prefix>.*', View = '<prefix>.*.view'.
+export const AREAS: [string, string[]][] = [
+  ['Contacts', ['core.contact']], ['Items and prices', ['core.item', 'core.pricelist']], ['Marketing', ['marketing']], ['Sales', ['crm', 'sales']],
+  ['Accounts', ['accounting']], ['Inventory', ['inventory']], ['HR', ['hrms']], ['Tasks', ['tasks']], ['Bookings', ['booking']],
+  ['Events', ['events']], ['Requirements', ['marketplace']], ['Website', ['sites']],
+];
+const BASE: Record<string, string> = { owner: 'Owner', admin: 'Admin', member: 'Member', accountant: 'Accountant' };
+const SCOPE = { all: 'all records', team: "their team's records", own: 'own records only' };
+
+export const levelOf = (role: Role, prefixes: string[]): Level =>
+  prefixes.every((p) => role.permissions.includes(`${p}.*`)) ? 'full' : prefixes.every((p) => role.permissions.includes(`${p}.*.view`)) ? 'view' : 'none';
+const permsFor = (levels: Record<string, Level>) => AREAS.flatMap(([label, prefixes]) =>
+  levels[label] === 'full' ? prefixes.map((p) => `${p}.*`) : levels[label] === 'view' ? prefixes.map((p) => `${p}.*.view`) : []);
 
 export default function Team() {
+  const members = useList<TeamMember>('/members?limit=500');
+  const roles = useList<Role>('/roles?limit=500');
+  const [editing, setEditing] = useState<TeamMember | 'invite'>();
+  const [role, setRole] = useState<Role | 'new'>();
+  const reload = () => Promise.all([members.reload(), roles.reload()]);
+  const all = roles.data ?? [];
+  const roleOf = (m: TeamMember) => all.find((r) => r.id === m.custom_role);
+  const modules = (m: TeamMember) => {
+    if (m.role === 'owner' || m.role === 'admin') return 'All modules';
+    const r = roleOf(m);
+    if (!r) return 'All, except HR, approvals and team settings';
+    const parts = AREAS.map(([label, p]) => [label, levelOf(r, p)] as const).filter(([, l]) => l !== 'none');
+    return parts.length ? parts.map(([label, l]) => (l === 'view' ? `${label} (view only)` : label)).join(', ') : 'Nothing yet';
+  };
+  const people = (members.data ?? []).filter((m) => m.status !== 'disabled');
+  const err = members.error || roles.error;
+
   return (
-    <Mock className="dz min-h-0 flex-1 overflow-y-auto">
-      <div style={{ display: "flex", flexDirection: "column", gap: "20px", padding: "28px 32px 40px", minWidth: "0" }}>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", gap: "16px" }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-            <span style={{ fontSize: "12.5px", fontWeight: "500", color: "#6E6963" }}>Settings</span>
-            <h1 style={{ margin: "0", fontWeight: "600", fontSize: "30px", letterSpacing: "-0.02em" }}>{"Team & roles"}</h1>
-            <p style={{ margin: "0", fontSize: "14px", color: "#5F5B55" }}>
-              Give each person only the modules they need. Your CA gets view-only access to Accounts.
-            </p>
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-            <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "44px", padding: "0 16px", borderRadius: "10px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "13.5px", whiteSpace: "nowrap", cursor: "pointer" }}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="9" />
-                <path d="M12 7v5l3 2" />
-              </svg>
-              Audit log
-            </button>
-          </div>
+    <div className="min-h-0 flex-1 overflow-y-auto pb-10">
+      <PageHeader title="Team and roles" breadcrumb="Settings" sub="Give each person only the modules they need. Owners and admins see everything." />
+      {err && <ErrorNote message={err} />}
+      {!members.data || !roles.data ? !err && <Loading /> : (
+        <div className="space-y-5 px-6 lg:px-8">
+          <Panel title={`Users · ${plural(people.length, 'person', 'people')}`} flush
+            right={<button type="button" className={btn.primary} onClick={() => setEditing('invite')}><UserPlus className="size-4" />Invite user</button>}>
+            <DataTable head={['User', 'Role', 'Modules', '']} minWidth={640}>
+              {[...(members.data ?? [])].sort((x, y) => Number(y.role === 'owner') - Number(x.role === 'owner')).map((m) => (
+                <tr key={m.id} className={m.status === 'disabled' ? 'text-ink-soft' : ''}>
+                  <td className={td}><span className="font-medium">{m.display_name || m.email || m.phone || 'Unnamed'}</span>
+                    <span className="block text-xs text-ink-soft">{m.email || m.phone || '–'}</span></td>
+                  <td className={td}><span className="flex flex-wrap gap-1.5"><Chip tone={m.role === 'owner' ? 'dark' : 'plain'}>{roleOf(m)?.name ?? BASE[m.role] ?? m.role}</Chip>
+                    {m.status === 'invited' && <Chip tone="warn">Invited</Chip>}{m.status === 'disabled' && <Chip tone="bad">Disabled</Chip>}</span></td>
+                  <td className={`${td} text-[13px]`}>{modules(m)}</td>
+                  <td className={`${td} text-right`}><button type="button" className={btn.ghost} onClick={() => setEditing(m)} aria-label={`Edit ${m.display_name || m.email || m.phone}`}>Edit</button></td>
+                </tr>
+              ))}
+            </DataTable>
+          </Panel>
+          <Panel title="What each role can do" flush right={<button type="button" className={btn.ghost} onClick={() => setRole('new')}><Plus className="size-4" />New role</button>}>
+            {all.length ? (
+              <DataTable head={['Module', ...all.map((r) => r.name)]} minWidth={240 + all.length * 120}>
+                {AREAS.map(([label, prefixes]) => (
+                  <tr key={label}>
+                    <td className={`${td} font-medium`}>{label}</td>
+                    {all.map((r) => {
+                      const l = levelOf(r, prefixes);
+                      return <td key={r.id} className={td}>{l === 'none' ? <span className="text-ink-soft">–</span> : <Chip tone={l === 'full' ? 'good' : 'plain'}>{l === 'full' ? 'Full' : 'View'}</Chip>}</td>;
+                    })}
+                  </tr>
+                ))}
+                <tr>
+                  <td className={`${td} text-ink-soft`}>Sees</td>
+                  {all.map((r) => (
+                    <td key={r.id} className={`${td} text-xs text-ink-soft`}>{SCOPE[r.record_scope]}
+                      <button type="button" className="ml-2 font-medium text-ink underline" onClick={() => setRole(r)} aria-label={`Edit role ${r.name}`}>Edit</button></td>
+                  ))}
+                </tr>
+              </DataTable>
+            ) : <p className="p-5 text-[13px] text-ink-soft">No roles yet. Without one, a member sees everything except HR, approvals and team settings. Make a role to give someone less.</p>}
+          </Panel>
         </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
-          <section aria-labelledby="team-h46" style={{ display: "flex", flexDirection: "column", gap: "0px", padding: "0", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px", overflow: "hidden", minWidth: "0" }}>
-            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px", padding: "18px 22px 14px" }}>
-              <h2 id="team-h46" style={{ margin: "0", fontSize: "18px", fontWeight: "600" }}>Users · 6 of 10 on your plan</h2>
-              <div style={{ fontSize: "12.5px", color: "#6E6963", display: "flex", alignItems: "center", gap: "8px" }}>
-                <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #141414", background: "#141414", color: "#FFFFFF", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M12 5v14M5 12h14" />
-                  </svg>
-                  Invite user
-                </button>
-              </div>
-            </div>
-            <div style={{ overflowX: "auto" }}>
-              <table className="t" style={{ minWidth: "860px" }}>
-                <thead>
-                  <tr>
-                    <th scope="col" style={{ width: "26%" }}>User</th>
-                    <th scope="col" style={{ width: "14%" }}>Role</th>
-                    <th scope="col" style={{ width: "36%" }}>Modules</th>
-                    <th scope="col" style={{ width: "12%" }}>Last active</th>
-                    <th scope="col" style={{ width: "12%", textAlign: "right" }} />
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <th scope="row" style={{ fontWeight: "500" }}>
-                      <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                        <span>Rakesh Patel</span>
-                        <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>rakesh@novaenterprises.in</span>
-                      </div>
-                    </th>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#141414", color: "#FFFFFF", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Owner</span>
-                    </td>
-                    <td>All modules</td>
-                    <td>Now</td>
-                    <td style={{ textAlign: "right" }}>
-                      <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Edit</button>
-                    </td>
-                  </tr>
-                  <tr>
-                    <th scope="row" style={{ fontWeight: "500" }}>
-                      <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                        <span>Priya Shah</span>
-                        <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>priya@novaenterprises.in</span>
-                      </div>
-                    </th>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E6E4F7", color: "#3E3794", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Manager</span>
-                    </td>
-                    <td>Dashboard, Marketing, Sales, Tasks</td>
-                    <td>5 min ago</td>
-                    <td style={{ textAlign: "right" }}>
-                      <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Edit</button>
-                    </td>
-                  </tr>
-                  <tr>
-                    <th scope="row" style={{ fontWeight: "500" }}>
-                      <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                        <span>Mehul Joshi</span>
-                        <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>mehul@novaenterprises.in</span>
-                      </div>
-                    </th>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E2EEF8", color: "#1F5785", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Sales</span>
-                    </td>
-                    <td>Sales, Tasks</td>
-                    <td>20 min ago</td>
-                    <td style={{ textAlign: "right" }}>
-                      <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Edit</button>
-                    </td>
-                  </tr>
-                  <tr>
-                    <th scope="row" style={{ fontWeight: "500" }}>
-                      <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                        <span>Anil Kothari</span>
-                        <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>anil@novaenterprises.in</span>
-                      </div>
-                    </th>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E4F2EA", color: "#1B6B43", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Accounts</span>
-                    </td>
-                    <td>Accounts, Inventory, Tasks</td>
-                    <td>1 h ago</td>
-                    <td style={{ textAlign: "right" }}>
-                      <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Edit</button>
-                    </td>
-                  </tr>
-                  <tr>
-                    <th scope="row" style={{ fontWeight: "500" }}>
-                      <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                        <span>Sameer Malek</span>
-                        <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>Phone login</span>
-                      </div>
-                    </th>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FBEFD2", color: "#7A5300", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>Warehouse</span>
-                    </td>
-                    <td>Inventory, Tasks, HR (self)</td>
-                    <td>2 h ago</td>
-                    <td style={{ textAlign: "right" }}>
-                      <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Edit</button>
-                    </td>
-                  </tr>
-                  <tr>
-                    <th scope="row" style={{ fontWeight: "500" }}>
-                      <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                        <span>Nirav Mehta (CA)</span>
-                        <span style={{ fontSize: "12px", fontWeight: "400", color: "#6E6963" }}>{"Mehta & Associates"}</span>
-                      </div>
-                    </th>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#EFEDEA", color: "#4A4641", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>CA</span>
-                    </td>
-                    <td>Accounts (view only)</td>
-                    <td>4 Dec</td>
-                    <td style={{ textAlign: "right" }}>
-                      <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>Edit</button>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-          <section aria-labelledby="team-h47" style={{ display: "flex", flexDirection: "column", gap: "0px", padding: "0", background: "#FFFFFF", color: "#141414", border: "1px solid #E7E4DE", borderRadius: "14px", overflow: "hidden", minWidth: "0" }}>
-            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px", padding: "18px 22px 14px" }}>
-              <h2 id="team-h47" style={{ margin: "0", fontSize: "18px", fontWeight: "600" }}>What each role can do</h2>
-              <div style={{ fontSize: "12.5px", color: "#6E6963", display: "flex", alignItems: "center", gap: "8px" }}>
-                <button style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "8px", minHeight: "34px", padding: "0 12px", borderRadius: "9px", border: "1px solid #E2DED7", background: "#FFFFFF", color: "#141414", fontWeight: "500", fontFamily: "inherit", fontSize: "12.5px", whiteSpace: "nowrap", cursor: "pointer" }}>New role</button>
-              </div>
-            </div>
-            <div style={{ overflowX: "auto" }}>
-              <table className="t" style={{ minWidth: "640px" }}>
-                <thead>
-                  <tr>
-                    <th scope="col" style={{ width: "20%" }}>Module</th>
-                    <th scope="col" style={{ width: "16%" }}>Manager</th>
-                    <th scope="col" style={{ width: "16%" }}>Sales</th>
-                    <th scope="col" style={{ width: "16%" }}>Accounts</th>
-                    <th scope="col" style={{ width: "16%" }}>Warehouse</th>
-                    <th scope="col" style={{ width: "16%" }}>CA</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <th scope="row" style={{ fontWeight: "500" }}>Dashboard</th>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#141414", color: "#FFFFFF", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Full</span>
-                    </td>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FBEFD2", color: "#7A5300", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Own only</span>
-                    </td>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E2EEF8", color: "#1F5785", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>View</span>
-                    </td>
-                    <td>
-                      <span style={{ color: "#6E6963" }}>—</span>
-                    </td>
-                    <td>
-                      <span style={{ color: "#6E6963" }}>—</span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <th scope="row" style={{ fontWeight: "500" }}>Marketing</th>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#141414", color: "#FFFFFF", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Full</span>
-                    </td>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E2EEF8", color: "#1F5785", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>View</span>
-                    </td>
-                    <td>
-                      <span style={{ color: "#6E6963" }}>—</span>
-                    </td>
-                    <td>
-                      <span style={{ color: "#6E6963" }}>—</span>
-                    </td>
-                    <td>
-                      <span style={{ color: "#6E6963" }}>—</span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <th scope="row" style={{ fontWeight: "500" }}>Sales</th>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#141414", color: "#FFFFFF", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Full</span>
-                    </td>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FBEFD2", color: "#7A5300", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Own only</span>
-                    </td>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E2EEF8", color: "#1F5785", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>View</span>
-                    </td>
-                    <td>
-                      <span style={{ color: "#6E6963" }}>—</span>
-                    </td>
-                    <td>
-                      <span style={{ color: "#6E6963" }}>—</span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <th scope="row" style={{ fontWeight: "500" }}>Accounts</th>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E2EEF8", color: "#1F5785", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>View</span>
-                    </td>
-                    <td>
-                      <span style={{ color: "#6E6963" }}>—</span>
-                    </td>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#141414", color: "#FFFFFF", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Full</span>
-                    </td>
-                    <td>
-                      <span style={{ color: "#6E6963" }}>—</span>
-                    </td>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E2EEF8", color: "#1F5785", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>View</span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <th scope="row" style={{ fontWeight: "500" }}>Inventory</th>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E2EEF8", color: "#1F5785", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>View</span>
-                    </td>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E2EEF8", color: "#1F5785", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>View</span>
-                    </td>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#141414", color: "#FFFFFF", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Full</span>
-                    </td>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#141414", color: "#FFFFFF", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Full</span>
-                    </td>
-                    <td>
-                      <span style={{ color: "#6E6963" }}>—</span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <th scope="row" style={{ fontWeight: "500" }}>HR</th>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#E2EEF8", color: "#1F5785", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>View</span>
-                    </td>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FBEFD2", color: "#7A5300", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Own only</span>
-                    </td>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FBEFD2", color: "#7A5300", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Own only</span>
-                    </td>
-                    <td>
-                      <span style={{ display: "inline-block", padding: "3px 9px", borderRadius: "999px", background: "#FBEFD2", color: "#7A5300", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }}>Own only</span>
-                    </td>
-                    <td>
-                      <span style={{ color: "#6E6963" }}>—</span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
+      )}
+      {editing && <MemberForm member={editing === 'invite' ? undefined : editing} roles={all} onClose={() => setEditing(undefined)} onSaved={reload} />}
+      {role && <RoleForm role={role === 'new' ? undefined : role} used={(members.data ?? []).some((m) => role !== 'new' && m.custom_role === role.id)}
+        onClose={() => setRole(undefined)} onSaved={reload} />}
+    </div>
+  );
+}
+
+function MemberForm({ member, roles, onClose, onSaved }: { member?: TeamMember; roles: Role[]; onClose: () => void; onSaved: () => unknown }) {
+  const [f, setF] = useState({ display_name: member?.display_name ?? '', phone: member?.phone ?? '', email: member?.email ?? '',
+    role: member?.role ?? 'member', custom_role: member?.custom_role ?? '', status: member?.status ?? 'active' });
+  const { run, busy, error } = useRun(onSaved);
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const base = f.role === 'owner' || f.role === 'admin';
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const body = { display_name: f.display_name, role: f.role, custom_role: base ? null : f.custom_role || null };
+    const ok = await run(() => (member
+      ? api(`/members/${member.id}`, { method: 'PATCH', body: { ...body, ...(member.status !== 'invited' && { status: f.status }) } })
+      : api('/members/invite', { method: 'POST', body: { ...body, phone: f.phone, email: f.email } })));
+    if (ok) onClose();
+  };
+  return (
+    <Modal title={member ? member.display_name || 'Edit user' : 'Invite user'} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3">
+        <Field label="Name"><input className={inputCls} required value={f.display_name} onChange={set('display_name')} /></Field>
+        {!member && <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Phone"><input className={inputCls} type="tel" value={f.phone} onChange={set('phone')} placeholder="98450 12345" /></Field>
+          <Field label="Email"><input className={inputCls} type="email" value={f.email} onChange={set('email')} /></Field>
+        </div>}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Access">
+            <select className={inputCls} value={f.role} onChange={set('role')}>
+              <option value="member">Member</option><option value="accountant">Accountant</option><option value="admin">Admin (everything)</option><option value="owner">Owner</option>
+            </select>
+          </Field>
+          <Field label="Role">
+            <select className={inputCls} value={base ? '' : f.custom_role} onChange={set('custom_role')} disabled={base}>
+              <option value="">{base ? 'Everything' : 'No role: all but HR and settings'}</option>
+              {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+          </Field>
         </div>
-      </div>
-    </Mock>
+        {member && member.status !== 'invited' && (
+          <Field label="Status"><select className={inputCls} value={f.status} onChange={set('status')}><option value="active">Active</option><option value="disabled">Disabled (cannot sign in)</option></select></Field>
+        )}
+        {!member && <p className="text-xs text-ink-soft">Nothing is sent. They join when they sign in with this phone or email, so tell them yourself.</p>}
+        <FormError message={error} />
+        <div className="flex justify-end gap-2">
+          {member?.status === 'invited' && <button type="button" className={btn.danger} disabled={busy}
+            onClick={async () => { if (await run(() => api(`/members/${member.id}`, { method: 'DELETE' }))) onClose(); }}>Cancel invite</button>}
+          <button type="submit" className={btn.primary} disabled={busy || (!member && !f.phone && !f.email)}>{member ? 'Save' : 'Invite'}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function RoleForm({ role, used, onClose, onSaved }: { role?: Role; used: boolean; onClose: () => void; onSaved: () => unknown }) {
+  const [name, setName] = useState(role?.name ?? '');
+  const [scope, setScope] = useState<Role['record_scope']>(role?.record_scope ?? 'all');
+  const [levels, setLevels] = useState<Record<string, Level>>(Object.fromEntries(AREAS.map(([label, p]) => [label, role ? levelOf(role, p) : 'none'])));
+  const { run, busy, error } = useRun(onSaved);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    // Codes the table does not show (a role made elsewhere) are kept as they are.
+    const shown = new Set(AREAS.flatMap(([, p]) => p.flatMap((x) => [`${x}.*`, `${x}.*.view`])));
+    const permissions = [...(role?.permissions.filter((c) => !shown.has(c)) ?? []), ...permsFor(levels)];
+    const body = { name, record_scope: scope, permissions };
+    if (await run(() => (role ? api(`/roles/${role.id}`, { method: 'PATCH', body }) : api('/roles', { method: 'POST', body })))) onClose();
+  };
+  return (
+    <Modal title={role ? `Role: ${role.name}` : 'New role'} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Name"><input className={inputCls} required value={name} onChange={(e) => setName(e.target.value)} placeholder="Warehouse" /></Field>
+          <Field label="Sees">
+            <select className={inputCls} value={scope} onChange={(e) => setScope(e.target.value as Role['record_scope'])}>
+              <option value="all">All records</option><option value="team">Their team's records</option><option value="own">Own records only</option>
+            </select>
+          </Field>
+        </div>
+        <div className="divide-y divide-line rounded-[12px] border border-line">
+          {AREAS.map(([label]) => (
+            <label key={label} className="flex items-center justify-between gap-3 px-3.5 py-2 text-[13px]">
+              {label}
+              <select aria-label={`${label} access`} className="rounded-[8px] border border-line bg-surface px-2 py-1 text-[13px]" value={levels[label]}
+                onChange={(e) => setLevels({ ...levels, [label]: e.target.value as Level })}>
+                <option value="none">No access</option><option value="view">View</option><option value="full">Full</option>
+              </select>
+            </label>
+          ))}
+        </div>
+        <FormError message={error} />
+        <div className="flex justify-end gap-2">
+          {role && !used && <button type="button" className={btn.danger} disabled={busy}
+            onClick={async () => { if (await run(() => api(`/roles/${role.id}`, { method: 'DELETE' }))) onClose(); }}>Delete role</button>}
+          <button type="submit" className={btn.primary} disabled={busy}>Save role</button>
+        </div>
+      </form>
+    </Modal>
   );
 }

@@ -28,13 +28,31 @@ def section(name, perm):
 
 
 class Period:
-    """The days asked for (inclusive, local dates) and the same number of days just before them, for comparisons."""
+    """The days asked for (inclusive, local dates) and the days to compare them with: the same number of days just
+    before them, except a span from the 1st inside one month (month so far), which compares with the same days of the
+    month before (1-16 Dec with 1-16 Nov), cut at that month's last day."""
 
     def __init__(self, start, end):
         self.start, self.end = start, end
-        days = (end - start).days + 1
-        self.prev_end = start - datetime.timedelta(days=1)
-        self.prev_start = self.prev_end - datetime.timedelta(days=days - 1)
+        if start.day == 1 and end > start and (end.year, end.month) == (start.year, start.month):
+            self.prev_start = (start - datetime.timedelta(days=1)).replace(day=1)
+            self.prev_end = min(self.prev_start + (end - start), start - datetime.timedelta(days=1))
+        else:
+            days = (end - start).days + 1
+            self.prev_end = start - datetime.timedelta(days=1)
+            self.prev_start = self.prev_end - datetime.timedelta(days=days - 1)
+
+    @classmethod
+    def parse(cls, params):
+        """?from=&to= local days, inclusive; default this month so far; at most a year."""
+        today = timezone.localdate()
+        start = day_param(params, "from") or today.replace(day=1)
+        end = day_param(params, "to") or today
+        if start > end:
+            raise ValidationError({"from": "Must be on or before to"})
+        if (end - start).days > 366:
+            raise ValidationError({"from": "Up to one year at a time"})
+        return cls(start, end)
 
     @property
     def params(self):  # for core.api.between()
@@ -53,15 +71,8 @@ def attention(kind, title, body="", *, count=None, amount_paise=None, ref_type="
 @api_view(["GET"])
 def dashboard(request):
     """?from=&to= local days, inclusive; default this month so far."""
-    today = timezone.localdate()
-    start = day_param(request.query_params, "from") or today.replace(day=1)
-    end = day_param(request.query_params, "to") or today
-    if start > end:
-        raise ValidationError({"from": "Must be on or before to"})
-    if (end - start).days > 366:
-        raise ValidationError({"from": "Up to one year at a time"})
-    period = Period(start, end)
-    out = {"from": start, "to": end, "previous": {"from": period.prev_start, "to": period.prev_end}, "attention": []}
+    period = Period.parse(request.query_params)
+    out = {"from": period.start, "to": period.end, "previous": {"from": period.prev_start, "to": period.prev_end}, "attention": []}
     for name, (perm, fn) in _sections.items():
         if can(request.user, perm):
             data = fn(request.user, period)

@@ -28,7 +28,23 @@ def tenant_ids():
         return [r[0] for r in cur.fetchall()]
 
 
+TICK_LOCK = 7210001  # Postgres advisory lock key: one tick at a time, so a slow tick and the next never both send
+
+
 def run(now=None, only=None, tenants=None):
+    with connection.cursor() as cur:
+        cur.execute("select pg_try_advisory_lock(%s)", [TICK_LOCK])
+        if not cur.fetchone()[0]:
+            log.warning("tick skipped: the previous tick is still running")
+            return 0
+    try:
+        return _run(now, only, tenants)
+    finally:
+        with connection.cursor() as cur:
+            cur.execute("select pg_advisory_unlock(%s)", [TICK_LOCK])
+
+
+def _run(now, only, tenants):
     now, failures = now or timezone.now(), 0
     for tid in tenants or tenant_ids():
         for name, fn in _jobs.items():
